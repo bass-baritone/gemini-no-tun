@@ -35,6 +35,9 @@ jobs:
         run: |
           set -e
           export HOME="$(mktemp -d)"
+          # The scripts honor XDG_CONFIG_HOME; runners export it globally, so
+          # point it into the throwaway HOME or the test asserts the wrong dir.
+          export XDG_CONFIG_HOME="$HOME/.config"
           mkdir -p "$HOME/.config/gemini-no-tun" "$HOME/Library/Logs" "$HOME/Library/LaunchAgents"
           echo '{}' > "$HOME/.config/gemini-no-tun/gemini.pbprofile"
           echo log > "$HOME/Library/Logs/gemini-no-tun.log"
