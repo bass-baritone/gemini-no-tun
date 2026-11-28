@@ -11,19 +11,53 @@ set -euo pipefail
 PROXY_HOST="${PROXY_HOST:-127.0.0.1}"
 PROXY_PORT="${PROXY_PORT:-7897}"
 PROXY_TYPE="${PROXY_TYPE:-socks5}"
+ASSUME_YES="${YES:-0}"
+NO_WAIT="${NO_WAIT:-0}"
+NO_DNS="${NO_DNS:-0}"
+PROCESS_MATCH=""          # --process override; empty = auto-detect
+LOCAL_PKG=""              # --pkg value: a local file path or an https URL
+VERBOSE=1                 # CLI verbosity for the background agent (0-3)
 
 LABEL="com.user.proxybridge.gemini"
 APP="/Applications/ProxyBridge.app"
+APP_BIN="$APP/Contents/MacOS/ProxyBridge"
+GEMINI_APP="/Applications/Gemini.app"
+GEMINI_PLIST="$GEMINI_APP/Contents/Info.plist"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/gemini-no-tun"
 PROFILE="$CONFIG_DIR/gemini.pbprofile"
 LOG_DIR="$HOME/Library/Logs"
 LOG="$LOG_DIR/gemini-no-tun.log"
+LOG_MAX_BYTES=$((10 * 1024 * 1024))
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 DOWNLOADS_JSON="https://download.interceptsuite.com/proxybridge.json"
 # Fallback used when the metadata endpoint is unreachable.
-PINNED_PKG="https://github.com/InterceptSuite/ProxyBridge/releases/download/v4.1.3_Macos/ProxyBridge-v4.1.3-Universal-Installer.pkg"
-LOCAL_PKG=""
-NO_WAIT="${NO_WAIT:-0}"
+PINNED_PKG_URL="https://github.com/InterceptSuite/ProxyBridge/releases/download/v4.1.3_Macos/ProxyBridge-v4.1.3-Universal-Installer.pkg"
+# CLI --profile support landed in 4.1.0; refuse to drive older builds.
+MIN_PB_VERSION="4.1.0"
+
+REPO_RAW_URL="https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/main"
+
+# Single temp area + one cleanup trap for the whole script. (Nested per-function
+# EXIT traps overwrite each other, so every temp path lives under WORK_DIR.)
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gemini-no-tun.XXXXXX")"
+cleanup() { rm -rf "$WORK_DIR"; }
+trap cleanup EXIT
+
+die() { echo "Error: $*" >&2; exit 1; }
+
+# Read yes/no from the terminal, never from piped stdin. Under `curl | bash`
+# stdin is the script itself; `read -p` there would swallow the next script line.
+confirm() {
+  local prompt="$1" answer=""
+  [[ "$ASSUME_YES" == "1" ]] && return 0
+  if [[ -r /dev/tty ]]; then
+    read -r -p "$prompt [y/N] " answer < /dev/tty || return 1
+  else
+    echo "No terminal available. Re-run with --yes to continue anyway." >&2
+    return 1
+  fi
+  [[ "$answer" =~ ^[Yy]$ ]]
+}
 
 usage() {
   cat <<'EOF'
@@ -33,21 +67,47 @@ Options:
   --host HOST     Proxy host (default: 127.0.0.1)
   --port PORT     Proxy port (default: 7897)
   --type TYPE     Proxy type: socks5 or http (default: socks5)
-  --pkg PATH      Use a local ProxyBridge .pkg instead of downloading
+  --pkg PATH      ProxyBridge .pkg to install: a local file or an https URL
+                  (default: download the latest official macOS build)
+  --process NAME  Override the rule's process/bundle match
+                  (default: exact Gemini match, or *Gemini* if Gemini.app is absent)
+  --no-dns        Disable ProxyBridge's DNS proxy (use if you run Surge/Proxifier
+                  enhanced mode, a VPN, or anything else that owns the DNS proxy)
+  --verbose N     CLI log level 0-3 (default 1). Use 2 while debugging to log
+                  every connection.
   --no-wait       Do not wait here for system-extension approval (used by the .pkg)
+  -y, --yes       Assume yes; never prompt (also: YES=1)
   -h, --help      Show this help
 
-Environment variables PROXY_HOST, PROXY_PORT, PROXY_TYPE, NO_WAIT are also supported.
+Environment variables PROXY_HOST, PROXY_PORT, PROXY_TYPE, NO_WAIT, NO_DNS, YES
+are also supported.
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --host) PROXY_HOST="$2"; shift 2 ;;
-    --port) PROXY_PORT="$2"; shift 2 ;;
-    --type) PROXY_TYPE="$2"; shift 2 ;;
-    --pkg)  LOCAL_PKG="$2"; shift 2 ;;
+    --host)
+      [[ $# -ge 2 ]] || die "--host requires a value"
+      PROXY_HOST="$2"; shift 2 ;;
+    --port)
+      [[ $# -ge 2 ]] || die "--port requires a value"
+      PROXY_PORT="$2"; shift 2 ;;
+    --type)
+      [[ $# -ge 2 ]] || die "--type requires a value"
+      PROXY_TYPE="$2"; shift 2 ;;
+    --pkg)
+      [[ $# -ge 2 ]] || die "--pkg requires a value"
+      LOCAL_PKG="$2"; shift 2 ;;
+    --process)
+      [[ $# -ge 2 ]] || die "--process requires a value"
+      PROCESS_MATCH="$2"; shift 2 ;;
+    --no-dns) NO_DNS=1; shift ;;
+    --verbose)
+      [[ $# -ge 2 ]] || die "--verbose requires a value"
+      [[ "$2" =~ ^[0-3]$ ]] || die "--verbose must be 0-3"
+      VERBOSE="$2"; shift 2 ;;
     --no-wait) NO_WAIT=1; shift ;;
+    -y|--yes) ASSUME_YES=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage; exit 2 ;;
   esac
@@ -55,19 +115,30 @@ done
 
 case "$PROXY_TYPE" in
   socks5|http) ;;
-  *) echo "Error: --type must be socks5 or http" >&2; exit 2 ;;
+  *) die "--type must be socks5 or http" ;;
 esac
+# Only hostname/IPv4/IPv6 characters: anything else (quotes, braces, spaces)
+# would corrupt the generated JSON profile.
+[[ "$PROXY_HOST" =~ ^[A-Za-z0-9._:-]+$ ]] || die "invalid --host '$PROXY_HOST'"
+[[ "$PROXY_PORT" =~ ^[0-9]+$ ]] && [[ "$PROXY_PORT" -ge 1 ]] && [[ "$PROXY_PORT" -le 65535 ]] \
+  || die "--port must be a number between 1 and 65535"
+
+# Validate --pkg before anything else: a typo must fail immediately, not
+# after a successful proxy test. An explicit --pkg always installs (overwrite),
+# even when a new-enough ProxyBridge.app already exists.
+if [[ -n "$LOCAL_PKG" ]]; then
+  case "$LOCAL_PKG" in
+    http://*|https://*) ;;
+    *) [[ -f "$LOCAL_PKG" ]] || die "--pkg '$LOCAL_PKG' is not a file or URL" ;;
+  esac
+fi
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
-  echo "Error: this installer is for macOS only." >&2
-  exit 1
+  die "this installer is for macOS only."
 fi
 
 OS_MAJOR="$(sw_vers -productVersion | cut -d. -f1)"
-if [[ "${OS_MAJOR:-0}" -lt 13 ]]; then
-  echo "Error: macOS 13 (Ventura) or later is required." >&2
-  exit 1
-fi
+[[ "${OS_MAJOR:-0}" -ge 13 ]] || die "macOS 13 (Ventura) or later is required."
 
 echo "==> Target proxy: $PROXY_TYPE://$PROXY_HOST:$PROXY_PORT"
 
@@ -78,92 +149,198 @@ else
   TEST_PROXY="http://$PROXY_HOST:$PROXY_PORT"
 fi
 
+PROXY_OK=0
 echo "==> Testing proxy connectivity..."
-if ! curl -sS -m 15 -x "$TEST_PROXY" -o /dev/null https://www.google.com/; then
+if curl -sS -m 15 -x "$TEST_PROXY" -o /dev/null https://www.google.com/; then
+  PROXY_OK=1
+else
   echo
   echo "Warning: could not reach https://www.google.com/ through $TEST_PROXY"
   echo "Make sure your proxy client (Clash, Surge, etc.) is running and the port is correct."
-  if [[ -t 0 ]]; then
-    read -r -p "Continue anyway? [y/N] " answer
-    [[ "$answer" =~ ^[Yy]$ ]] || exit 1
+  if confirm "Continue anyway?"; then
+    echo "Continuing without a verified proxy."
   else
-    echo "Non-interactive mode: continuing anyway."
+    exit 1
   fi
 fi
 
-# --- 2. Install ProxyBridge.app --------------------------------------------
-install_app() {
-  local pkg="$1"
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
+# Downloads go through the verified proxy too: the target audience runs without
+# TUN and often without terminal proxy env vars, so direct GitHub access fails.
+download() {  # download URL OUTPUT
+  local url="$1" out="$2"
+  if [[ "$PROXY_OK" == "1" ]]; then
+    if curl -fL --retry 3 -m 600 -x "$TEST_PROXY" -o "$out" "$url"; then return 0; fi
+    echo "==> Download via the proxy failed; retrying without it..."
+  fi
+  curl -fL --retry 3 -m 600 -o "$out" "$url"
+}
 
-  if ! pkgutil --expand-full "$pkg" "$tmp/expanded" >/dev/null 2>&1; then
+# --- 2. Decide what should match Gemini -------------------------------------
+# Rules match the bundle identifier or the process name. Prefer the exact
+# bundle id ("com.google.GeminiMacOS"): the loose default "*Gemini*" also
+# catches unrelated apps such as MacPaw's "Gemini 2" duplicate finder.
+resolve_match() {
+  if [[ -n "$PROCESS_MATCH" ]]; then return; fi
+  if [[ -d "$GEMINI_APP" ]]; then
+    PROCESS_MATCH="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$GEMINI_PLIST" 2>/dev/null || true)"
+    [[ -n "$PROCESS_MATCH" ]] && return
+    PROCESS_MATCH="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$GEMINI_PLIST" 2>/dev/null || true)"
+    [[ -n "$PROCESS_MATCH" ]] && return
+  fi
+  PROCESS_MATCH="*Gemini*"
+}
+resolve_match
+echo "==> Matching processes: $PROCESS_MATCH"
+
+# HTTP CONNECT proxies cannot carry UDP, so the rule must be TCP-only for them.
+if [[ "$PROXY_TYPE" == "http" ]]; then
+  RULE_PROTOCOL="TCP"
+  echo "==> Note: HTTP proxies cannot forward UDP; the rule is TCP-only. QUIC/HTTP3 from"
+  echo "    Gemini will fall back to TCP automatically."
+else
+  RULE_PROTOCOL="BOTH"
+fi
+
+# --- 3. Install ProxyBridge.app ---------------------------------------------
+app_version() {
+  /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist" 2>/dev/null || true
+}
+
+version_ge() {  # version_ge A B  → true when A >= B (dotted numeric)
+  local a b i
+  IFS=. read -r -a a <<< "$1"
+  IFS=. read -r -a b <<< "$2"
+  for i in 0 1 2; do
+    a[i]=${a[i]:-0}; b[i]=${b[i]:-0}
+    [[ "${a[i]}" =~ ^[0-9]+$ ]] && [[ "${b[i]}" =~ ^[0-9]+$ ]] || return 1
+    (( a[i] > b[i] )) && return 0
+    (( a[i] < b[i] )) && return 1
+  done
+  return 0
+}
+
+verify_pkg() {  # verify_pkg FILE — hard signal for a broken download
+  local pkg="$1"
+  echo "==> Verifying package signature..."
+  if pkgutil --check-signature "$pkg" >/dev/null 2>&1; then
+    pkgutil --check-signature "$pkg" | sed -n '2,3p' | sed 's/^/    /'
+    return 0
+  fi
+  echo "    The package is not signed/notarized. Official ProxyBridge builds are;"
+  echo "    this one may be corrupt or tampered with."
+  confirm "Install it anyway?"
+}
+
+install_app() {  # install_app PKG_FILE
+  local pkg="$1" src expand="$WORK_DIR/expanded"
+  verify_pkg "$pkg" || die "package signature check rejected."
+
+  if ! pkgutil --expand-full "$pkg" "$expand" >/dev/null 2>&1; then
     echo "==> Could not extract the package; using the macOS installer (admin password required)."
     sudo installer -pkg "$pkg" -target /
     return
   fi
 
-  local src
-  src="$(find "$tmp/expanded" -name 'ProxyBridge.app' -type d 2>/dev/null | head -1)"
+  src="$(find "$expand" -name 'ProxyBridge.app' -type d 2>/dev/null | head -1)"
   if [[ -z "$src" ]]; then
     echo "==> Could not find ProxyBridge.app in the package; using the macOS installer."
     sudo installer -pkg "$pkg" -target /
     return
   fi
 
-  rm -rf "$APP"
-  if ! cp -R "$src" /Applications/ 2>/dev/null; then
+  echo "==> Verifying the app's code signature..."
+  if ! codesign --verify --deep --strict "$src" >/dev/null 2>&1; then
+    echo "    The bundled app failed signature verification."
+    confirm "Install it anyway?" || die "app signature check rejected."
+  fi
+
+  # An existing app installed by the official .pkg is root-owned; a plain user
+  # rm would abort under set -e before any sudo fallback. Clear the way first,
+  # then ditto (better than cp -R for symlinks, resource forks, signatures).
+  if [[ -d "$APP" ]]; then
+    rm -rf "$APP" 2>/dev/null || sudo rm -rf "$APP"
+  fi
+  if ! ditto "$src" "$APP" 2>/dev/null; then
     echo "==> Copying to /Applications needs administrator rights."
-    sudo cp -R "$src" /Applications/
+    sudo ditto "$src" "$APP"
   fi
   xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
-  rm -rf "$tmp"
-  trap - EXIT
+  echo "==> Installed $APP ($(app_version))"
 }
 
-if [[ -d "$APP" ]]; then
-  echo "==> ProxyBridge.app is already installed."
+pb_version_ok() {  # true when an installed app is new enough to drive
+  local v
+  v="$(app_version)"
+  [[ -n "$v" ]] || return 1
+  [[ "$v" =~ ^[0-9]+(\.[0-9]+)*$ ]] || return 1   # unparseable → treat as too old
+  version_ge "$v" "$MIN_PB_VERSION"
+}
+
+# An explicit --pkg means "install exactly this build": overwrite whatever is
+# there. Otherwise only install when the app is missing or too old to drive.
+if [[ -n "$LOCAL_PKG" ]]; then
+  needs_install=1
+elif [[ -d "$APP" ]] && pb_version_ok; then
+  echo "==> ProxyBridge.app $(app_version) is already installed."
+  needs_install=0
 else
-  if [[ -z "$LOCAL_PKG" ]]; then
-    # The upstream has separate releases per OS (e.g. "latest" may be Linux),
-    # so use the first-party download metadata rather than /releases/latest.
+  if [[ -d "$APP" ]]; then
+    echo "==> ProxyBridge.app $(app_version) is older than $MIN_PB_VERSION or has an unreadable version."
+  fi
+  needs_install=1
+fi
+
+if [[ "$needs_install" == "1" ]]; then
+  PKG_FILE=""
+  if [[ -n "$LOCAL_PKG" ]]; then
+    case "$LOCAL_PKG" in
+      http://*|https://*)
+        PKG_FILE="$WORK_DIR/proxybridge.pkg"
+        echo "==> Downloading ProxyBridge from: $LOCAL_PKG"
+        download "$LOCAL_PKG" "$PKG_FILE"
+        ;;
+      *)
+        [[ -f "$LOCAL_PKG" ]] || die "--pkg '$LOCAL_PKG' is not a file or URL"
+        PKG_FILE="$LOCAL_PKG"
+        ;;
+    esac
+  else
+    # Upstream ships per-OS releases (GitHub /releases/latest may point at a
+    # Linux build) and the anonymous API is rate-limited, so resolve the macOS
+    # package from the first-party metadata instead.
     echo "==> Looking up the latest ProxyBridge macOS build..."
-    LOCAL_PKG=""
+    PKG_URL=""
     if META="$(curl -fsSL -m 30 "$DOWNLOADS_JSON" 2>/dev/null)"; then
       MACOS_BLOCK="$(printf '%s' "$META" | tr -d '\n' \
         | sed -E 's/.*"macos"[[:space:]]*:[[:space:]]*\{([^}]*)\}.*/\1/')"
-      LOCAL_PKG="$(printf '%s' "$MACOS_BLOCK" \
+      PKG_URL="$(printf '%s' "$MACOS_BLOCK" \
         | grep -oE '"download"[[:space:]]*:[[:space:]]*"[^"]+"' \
         | head -1 \
         | sed -E 's/.*"([^"]+)"/\1/')"
     fi
-    case "$LOCAL_PKG" in
+    case "$PKG_URL" in
       https://*.pkg) ;;
-      *) echo "==> Metadata unavailable; using pinned build $PINNED_PKG"
-         LOCAL_PKG="$PINNED_PKG" ;;
+      *) echo "==> Metadata unavailable; using pinned build $PINNED_PKG_URL"
+         PKG_URL="$PINNED_PKG_URL" ;;
     esac
+    PKG_FILE="$WORK_DIR/proxybridge.pkg"
+    echo "==> Downloading ProxyBridge from: $PKG_URL"
+    download "$PKG_URL" "$PKG_FILE"
   fi
-
-  echo "==> Downloading ProxyBridge from: $LOCAL_PKG"
-  TMP_PKG="$(mktemp -t proxybridge).pkg"
-  trap 'rm -f "$TMP_PKG"' EXIT
-  curl -fL "$LOCAL_PKG" -o "$TMP_PKG"
-  install_app "$TMP_PKG"
-  rm -f "$TMP_PKG"
-  trap - EXIT
+  install_app "$PKG_FILE"
 fi
 
-# --- 3. Write the per-app profile ------------------------------------------
+# --- 4. Write the per-app profile -------------------------------------------
 echo "==> Writing profile: $PROFILE"
 mkdir -p "$CONFIG_DIR" "$LOG_DIR"
+DNS_FLAG="true"; [[ "$NO_DNS" == "1" ]] && DNS_FLAG="false"
 cat > "$PROFILE" <<EOF
 {
   "name": "Gemini",
   "trafficLoggingEnabled": true,
   "closeToMenuBar": true,
   "runAtStartup": false,
-  "dnsEnabled": true,
+  "dnsEnabled": $DNS_FLAG,
   "proxyConfigs": [
     {
       "id": "local",
@@ -177,10 +354,10 @@ cat > "$PROFILE" <<EOF
   "proxyRules": [
     {
       "name": "Gemini",
-      "processNames": "*Gemini*",
+      "processNames": "$PROCESS_MATCH",
       "targetHosts": "*",
       "targetPorts": "*",
-      "protocol": "BOTH",
+      "protocol": "$RULE_PROTOCOL",
       "action": "local",
       "enabled": true
     }
@@ -188,34 +365,43 @@ cat > "$PROFILE" <<EOF
 }
 EOF
 
-# --- 4. Install the LaunchAgent -------------------------------------------
-# The wrapper retries until the macOS network extension has been approved,
-# so approving it minutes (or days) later still works without a reinstall.
+# --- 5. Install the LaunchAgent ---------------------------------------------
+# The agent runs ProxyBridge directly (exec): launchd owns the real PID, so
+# SIGTERM reaches ProxyBridge and it clears the extension rules on stop. When
+# the extension is not approved yet, ProxyBridge exits non-zero and launchd
+# respawns the runner (throttled to one start per 10s) until approval happens —
+# approving minutes or days later still works without a reinstall.
 RUNNER="$CONFIG_DIR/run.sh"
 echo "==> Writing runner: $RUNNER"
 mkdir -p "$HOME/Library/LaunchAgents"
 cat > "$RUNNER" <<EOF
 #!/bin/sh
-BIN="$APP/Contents/MacOS/ProxyBridge"
+# Managed by gemini-no-tun. Do not edit; reinstall to change it.
+BIN="$APP_BIN"
 PROFILE="$PROFILE"
 LOG="$LOG"
 CONF="$CONFIG_DIR"
 HINT="\$CONF/settings-opened"
-while :; do
-  # The GUI owns the same extension. Do not fight it.
-  if pgrep -fl 'ProxyBridge.app/Contents/MacOS/ProxyBridge' | grep -v -- '--profile' | grep -q .; then
-    echo "[\$(date)] ProxyBridge GUI is running; CLI stopped." >> "\$LOG"
-    exit 0
-  fi
-  cat "\$PROFILE" | "\$BIN" --profile - --verbose 2 >> "\$LOG" 2>&1
-  [ -f "\$CONF/stop" ] && exit 0
-  if grep -q 'waiting for your approval' "\$LOG" 2>/dev/null && [ ! -f "\$HINT" ]; then
-    touch "\$HINT"
-    open 'x-apple.systempreferences:com.apple.LoginItems-Settings.extension' >/dev/null 2>&1 || true
-  fi
-  echo "[\$(date)] ProxyBridge exited; retrying in 15s. Approve the extension in System Settings." >> "\$LOG"
-  sleep 15
-done
+
+# The GUI owns the same extension. Do not fight it (exit 0 = no respawn).
+if pgrep -fl 'ProxyBridge.app/Contents/MacOS/ProxyBridge' | grep -v -- '--profile' | grep -q .; then
+  echo "[\$(date)] ProxyBridge GUI is running; CLI stopped." >> "\$LOG"
+  exit 0
+fi
+
+# Keep the log bounded; verbosity 2 writes one line per connection.
+if [ -f "\$LOG" ] && [ "\$(stat -f%z "\$LOG" 2>/dev/null || echo 0)" -gt $LOG_MAX_BYTES ]; then
+  : > "\$LOG"
+fi
+
+if grep -q 'waiting for your approval' "\$LOG" 2>/dev/null && [ ! -f "\$HINT" ]; then
+  touch "\$HINT"
+  open 'x-apple.systempreferences:com.apple.LoginItems-Settings.extension' >/dev/null 2>&1 || true
+fi
+
+[ -f "\$CONF/stop" ] && exit 0
+
+exec "\$BIN" --profile - --verbose $VERBOSE < "\$PROFILE"
 EOF
 chmod +x "$RUNNER"
 rm -f "$CONFIG_DIR/stop" "$CONFIG_DIR/settings-opened"
@@ -234,7 +420,10 @@ cat > "$PLIST" <<EOF
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
-  <false/>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
   <key>StandardOutPath</key>
   <string>$LOG</string>
   <key>StandardErrorPath</key>
@@ -243,35 +432,67 @@ cat > "$PLIST" <<EOF
 </plist>
 EOF
 
-# The GUI app and the CLI share the same system extension: stop the GUI first.
-if pgrep -f "/Applications/ProxyBridge.app/Contents/MacOS/ProxyBridge" >/dev/null 2>&1; then
+# The GUI app and the CLI share the same system extension: only one can run.
+# Stop our own agent first so its ProxyBridge (now a child of launchd) is gone
+# before we look at what else is holding the extension.
+echo "==> Stopping the previous LaunchAgent (if any)..."
+launchctl bootout "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || true
+sleep 1
+if pgrep -f "$APP_BIN" >/dev/null 2>&1; then
   echo "==> Quitting the ProxyBridge GUI (the CLI needs the extension)..."
   osascript -e 'quit app "ProxyBridge"' >/dev/null 2>&1 || true
   sleep 2
-  pkill -f '/Applications/ProxyBridge.app/Contents/MacOS/ProxyBridge' >/dev/null 2>&1 || true
+  pkill -f "$APP_BIN" >/dev/null 2>&1 || true
 fi
 
 echo "==> Starting ProxyBridge..."
 : > "$LOG"
-launchctl bootout "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
 
-# --- 5. Wait for the system extension -------------------------------------
+# --- 6. Wait for the system extension ---------------------------------------
 if [[ "$NO_WAIT" == "1" ]]; then
   cat <<EOF
 
 Installed. One manual step remains (once only):
   System Settings > General > Login Items & Extensions > Network Extensions
   > enable ProxyBridge
-The installer will guide you through it. Gemini.app will work right after that.
+The agent retries in the background, so approving it later still works.
+Gemini.app will work right after that.
 EOF
   exit 0
 fi
 
+extension_enabled() {
+  systemextensionsctl list 2>/dev/null \
+    | grep -i 'com.interceptsuite.ProxyBridge' \
+    | grep -q 'activated enabled'
+}
+
 HINTED=0
+DEAD=0
 for _ in $(seq 1 60); do
-  if grep -q "Redirecting traffic" "$LOG" 2>/dev/null; then
+  if grep -q "Redirecting traffic" "$LOG" 2>/dev/null || extension_enabled; then
+    DEAD=0
     break
+  fi
+  # Fail fast when the agent cannot even run (bad profile, missing binary...)
+  # instead of waiting out the full five minutes.
+  if launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null | grep -q 'state = running'; then
+    DEAD=0
+  elif tail -5 "$LOG" 2>/dev/null | grep -q 'CLI stopped'; then
+    echo
+    die "the ProxyBridge GUI app is running; the CLI cannot take the extension.
+Quit the GUI (Cmd+Q) and re-run this installer."
+  else
+    DEAD=$((DEAD + 1))
+    if [[ "$DEAD" -ge 4 ]]; then
+      echo
+      echo "The LaunchAgent is not running. Last log lines:" >&2
+      tail -20 "$LOG" >&2 2>/dev/null || true
+      die "see the log above; fix the problem and run:
+  launchctl bootout gui/$(id -u)/$LABEL 2>/dev/null
+  launchctl bootstrap gui/$(id -u) \"$PLIST\""
+    fi
   fi
   if [[ "$HINTED" -eq 0 ]] && grep -q "waiting for your approval" "$LOG" 2>/dev/null; then
     HINTED=1
@@ -290,23 +511,46 @@ for _ in $(seq 1 60); do
   sleep 5
 done
 
-if ! grep -q "Redirecting traffic" "$LOG" 2>/dev/null; then
+if ! grep -q "Redirecting traffic" "$LOG" 2>/dev/null && ! extension_enabled; then
   echo
   echo "Timed out waiting for the system extension." >&2
   echo "Approve it in System Settings, then run:" >&2
+  echo "  launchctl bootout gui/$(id -u)/$LABEL 2>/dev/null" >&2
   echo "  launchctl bootstrap gui/$(id -u) \"$PLIST\"" >&2
   exit 1
 fi
 
+# --- 7. Keep an uninstaller next to the config -------------------------------
+UNINSTALL_SRC=""
+self="${BASH_SOURCE[0]:-$0}"
+script_dir="$(cd "$(dirname "$self")" 2>/dev/null && pwd)" || script_dir=""
+if [[ -n "$script_dir" && -f "$script_dir/uninstall.sh" ]]; then
+  UNINSTALL_SRC="$script_dir/uninstall.sh"
+elif [[ "$self" == /dev/fd/* || "$self" == /dev/stdin || ! -f "$self" ]]; then
+  # Piped install (curl | bash): fetch the matching uninstaller.
+  UNINSTALL_SRC="$WORK_DIR/uninstall.sh"
+  if curl -fsSL -m 60 ${PROXY_OK:+-x "$TEST_PROXY"} -o "$UNINSTALL_SRC" "$REPO_RAW_URL/uninstall.sh"; then
+    chmod +x "$UNINSTALL_SRC"
+  else
+    UNINSTALL_SRC=""
+  fi
+fi
+if [[ -n "$UNINSTALL_SRC" ]]; then
+  cp "$UNINSTALL_SRC" "$CONFIG_DIR/uninstall.sh" && chmod +x "$CONFIG_DIR/uninstall.sh"
+  UNINSTALL_CMD="$CONFIG_DIR/uninstall.sh"
+else
+  UNINSTALL_CMD="curl -fsSL $REPO_RAW_URL/uninstall.sh | bash"
+fi
+
 cat <<EOF
 
-Done. Only Gemini.app traffic is routed through $PROXY_TYPE://$PROXY_HOST:$PROXY_PORT.
+Done. Only "$PROCESS_MATCH" traffic is routed through $PROXY_TYPE://$PROXY_HOST:$PROXY_PORT.
 
 Open Gemini.app and watch the connections:
   tail -f "$LOG"
 
 Uninstall:
-  ./uninstall.sh
+  $UNINSTALL_CMD
 
 Note: do not open the ProxyBridge GUI app while this setup is active. The GUI
 takes over the same system extension and stops the command-line rules.

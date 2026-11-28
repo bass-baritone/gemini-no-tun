@@ -1,5 +1,7 @@
 # gemini-no-tun
 
+[English](README.md) | [中文](README_ZH.md)
+
 Route **only** the Gemini desktop app (`/Applications/Gemini.app`) through your local
 HTTP/SOCKS5 proxy — **without** enabling TUN / global VPN mode.
 
@@ -19,12 +21,17 @@ processes you list to a proxy — no TUN interface, no default-route hijacking.
 
 `install.sh`:
 
-1. checks that your proxy is reachable,
-2. downloads the official ProxyBridge `.pkg` from its GitHub releases (or uses
-   `--pkg /path/to/ProxyBridge.pkg`),
-3. writes a profile whose only rule matches `*Gemini*`,
-4. installs a `LaunchAgent` so the rule is applied at login,
-5. waits for you to approve the system extension once.
+1. checks that your proxy is reachable, then reuses it for downloads,
+2. installs the official ProxyBridge `.pkg` (downloaded, `--pkg /path/to.pkg`,
+   `--pkg https://…`, or skipped if a new-enough copy already exists; the package
+   and app signatures are verified before anything is copied),
+3. writes a profile that matches Gemini by its **bundle identifier**
+   (`com.google.GeminiMacOS`) when the app is present — the fallback `*Gemini*`
+   pattern would also catch unrelated apps like MacPaw's "Gemini 2" —
+4. installs a `LaunchAgent` that runs the CLI directly (launchd owns the PID, so
+   stop signals clear the extension rules; the log is capped at 10 MB), and
+5. waits for you to approve the system extension once, retrying in the background
+   until you do.
 
 ## Requirements
 
@@ -34,9 +41,12 @@ processes you list to a proxy — no TUN interface, no default-route hijacking.
   rejected by Google with `User location is not supported for the API use`.
 - Admin rights once, to approve the system extension
 
+Common client ports: Clash Verge Rev **7897**, ClashX / mihomo **7890**,
+Surge **6152/6153**, V2RayN **10808**. The `.pkg` installer probes these for you.
+
 ## Install (recommended for non-technical users)
 
-Download `gemini-no-tun-1.0.0.pkg` from the
+Download the `.pkg` from the
 [Releases page](https://github.com/bass-baritone/gemini-no-tun/releases), double-click it
 and follow the installer. The package:
 
@@ -50,14 +60,18 @@ On a Mac downloaded from GitHub, right-click the `.pkg` → **Open** → **Open*
 Gatekeeper. After that the installer runs normally. Once you have a Developer ID you
 can run `codesign`/`notarize` on the pkg and skip this step.
 
-The script below is equivalent and useful if you want to pass options.
-
 ### Script install
 
-One command:
+One command (downloads and installs the latest official ProxyBridge build):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/main/install.sh | bash
+```
+
+Security-minded users can pin the version instead of tracking `main`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/v1.1.0/install.sh | bash
 ```
 
 Or clone it to pass options:
@@ -69,10 +83,25 @@ cd gemini-no-tun
 ./install.sh --port 7890          # different port
 ./install.sh --type http --port 8080
 ./install.sh --pkg ~/Downloads/ProxyBridge.pkg   # offline / pinned version
+./install.sh --no-dns             # something else on this Mac owns the DNS proxy
+./install.sh --process 'com.google.GeminiMacOS'  # override the match rule
+./install.sh --verbose 2          # log every connection (debugging)
+./install.sh --yes                # never prompt
 ```
 
 Environment variables work with the one-liner too, e.g.
 `PROXY_PORT=7890 bash <(curl -fsSL <the-url>)`.
+
+Notes:
+
+- If the proxy is unreachable and no terminal is attached (plain `curl | bash`),
+  the installer **aborts**. Add `--yes` to continue anyway; interactive runs
+  prompt through `/dev/tty`.
+- With `--type http` the rule is TCP-only: HTTP proxies cannot forward UDP.
+  Gemini falls back to TCP (QUIC/HTTP3 disabled) automatically.
+- DNS proxying conflicts with anything else that owns the macOS DNS proxy
+  (Surge enhanced mode, Proxifier, corporate VPNs). `--no-dns` disables it;
+  per-process rules still work without DNS, but hostname-based rules would not.
 
 During install macOS asks you to allow the network extension **once**:
 
@@ -80,13 +109,9 @@ During install macOS asks you to allow the network extension **once**:
 
 (or: System Settings → Privacy & Security → *Allow* the InterceptSuite system software).
 
-Then open Gemini.app. Watch it work:
-
-```bash
-tail -f ~/Library/Logs/gemini-no-tun.log
-```
-
-You should see lines like:
+Then open Gemini.app. The agent logs to `~/Library/Logs/gemini-no-tun.log`; once you
+see `Redirecting traffic.` routing is on. The default log level 1 records errors only —
+re-run the installer with `--verbose 2` if you want one line per connection:
 
 ```
 [18:34:14] TCP Gemini -> 172.217.118.4:443 via SOCKS5 127.0.0.1:7897
@@ -110,14 +135,20 @@ launchctl bootout gui/$(id -u)/com.user.proxybridge.gemini
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.user.proxybridge.gemini.plist
 ```
 
-The LaunchAgent has `RunAtLoad = true`, so it starts automatically after you log in.
-The system-extension approval survives reboots; only major macOS upgrades may ask again.
+The LaunchAgent has `RunAtLoad = true` and restarts automatically after a crash
+(restarts are throttled to one per 10 s), so approving the system extension late
+still works without reinstalling. The approval survives reboots; only major macOS
+upgrades may ask again.
 
 ## Uninstall
 
 ```bash
-./uninstall.sh              # removes the agent, profile, log and ProxyBridge.app
-./uninstall.sh --keep-app   # keeps ProxyBridge.app installed
+~/.config/gemini-no-tun/uninstall.sh         # installed by install.sh
+./uninstall.sh                               # from a git clone
+./uninstall.sh --keep-app                    # keeps ProxyBridge.app installed
+
+# remote (no clone needed):
+curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/main/uninstall.sh | bash
 ```
 
 ## Notes and limits
@@ -128,9 +159,10 @@ The system-extension approval survives reboots; only major macOS upgrades may as
   `launchctl bootstrap ...`.
 - Changing your proxy port: edit `~/.config/gemini-no-tun/gemini.pbprofile`, then
   restart the LaunchAgent.
-- DNS proxying may report `permission denied` on first run; the per-app rules still
-  work because they match the process, not the hostname.
-- Only traffic from processes matching `*Gemini*` is redirected. Nothing is routed
+- The agent runs ProxyBridge at verbosity 1 (errors only). The runner truncates the
+  log automatically once it exceeds 10 MB; temporarily raising the level to 2 or 3
+  shows every connection.
+- Only traffic from the matched Gemini process/bundle is redirected. Nothing is routed
   globally.
 - This is not affiliated with Google. "Gemini" is a trademark of Google LLC.
 
@@ -138,5 +170,5 @@ The system-extension approval survives reboots; only major macOS upgrades may as
 
 - [ProxyBridge](https://github.com/InterceptSuite/ProxyBridge) — MIT, by InterceptSuite.
   This project does not redistribute its binaries; the installer downloads them from
-  the official releases.
+  the official releases and verifies their signatures before installing.
 - MIT License, see [LICENSE](LICENSE).

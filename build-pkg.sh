@@ -9,7 +9,7 @@
 set -euo pipefail
 export COPYFILE_DISABLE=1   # avoid ._ AppleDouble files in the payload
 
-VERSION="${VERSION:-1.0.0}"
+VERSION="${VERSION:-1.1.0}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${OUT:-$HERE/dist/gemini-no-tun-$VERSION.pkg}"
 DOWNLOADS_JSON="https://download.interceptsuite.com/proxybridge.json"
@@ -129,9 +129,16 @@ if [ -z "\$PORT" ]; then PORT=7897; TYPE=socks5; fi
 echo "Using proxy: \$TYPE://127.0.0.1:\$PORT"
 
 BUNDLED_PKG=\$(find "\$BASE" -maxdepth 1 -name '*.pkg' -type f | head -1)
+# This script runs as root: clear a root-owned app bundle (e.g. installed by
+# the official .pkg) so the user-level installer can overwrite it without a
+# sudo prompt it could never answer. install.sh reinstalls from the bundled
+# package right away.
+if [ -d /Applications/ProxyBridge.app ]; then
+  rm -rf /Applications/ProxyBridge.app || true
+fi
 OK=0
 if launchctl asuser "\$UID_NUM" sudo -H -u "\$CONSOLE_USER" "\$BASE/install.sh" \
-    --port "\$PORT" --type "\$TYPE" --pkg "\$BUNDLED_PKG" --no-wait; then
+    --port "\$PORT" --type "\$TYPE" --pkg "\$BUNDLED_PKG" --no-wait --yes; then
   OK=1
 fi
 
