@@ -2,7 +2,9 @@
 
 简体中文 · [English](./README_EN.md)
 
-# gemini-no-tun
+<img src="./docs/icon.png" alt="gemini-no-tun icon" width="96" height="96" />
+
+# Gemini No TUN
 
 **无需 TUN 模式，仅让 macOS 版 Gemini 桌面端走本地代理**
 
@@ -13,8 +15,7 @@
 
 [下载安装包](#安装方式一直接下载-pkg-安装包推荐非技术用户) · [一键脚本](#安装方式二命令行脚本进阶用户) · [常见代理端口](#使用前提与常见代理端口速查表) · [常见问题](#常见问题faq) · [卸载方法](#验证生效日常管理与彻底卸载) · [English](./README_EN.md)
 
-<!-- 预览图占位：将截图放入 docs/preview.png 后取消下一行注释 -->
-<!-- ![gemini-no-tun 预览](./docs/preview.png) -->
+![gemini-no-tun 预览](./docs/preview.png)
 
 </div>
 
@@ -71,7 +72,7 @@ curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/main/in
 注重安全可锁定版本 Tag，并用 `REPO_REF` 让配套卸载脚本也锁定同一版本：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/v1.1.1/install.sh | REPO_REF=v1.1.1 bash
+curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/v1.2.0/install.sh | REPO_REF=v1.2.0 bash
 ```
 
 克隆后可传参数：
@@ -99,8 +100,8 @@ cd gemini-no-tun
 ```bash
 tail -f ~/Library/Logs/gemini-no-tun.log
 
-# 所有 Gemini 连接应指向代理端口，没有卡在 SYN_SENT 的
-lsof -nP -a -p "$(pgrep -f '/Applications/Gemini.app/Contents/MacOS/Gemini' | head -1)" -iTCP
+# 所有 Gemini 连接应指向代理端口，没有卡在 SYN_SENT 的（兼容 /Applications 与 ~/Applications）
+lsof -nP -a -p "$(pgrep -f 'Gemini.app/Contents/MacOS/Gemini' | head -1)" -iTCP
 ```
 
 ```bash
@@ -125,7 +126,12 @@ curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/main/un
 ## 常见问题（FAQ）
 
 **误打开了 ProxyBridge 图形界面，规则失效了怎么办？**
-GUI 和命令行控制同一个系统扩展，GUI 一打开就会用它自己的（空）配置接管，规则全部失效。退出 GUI（Cmd+Q），再执行一次 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.user.proxybridge.gemini.plist` 即可恢复。
+GUI 和命令行控制同一个系统扩展，GUI 一打开就会用它自己的（空）配置接管，规则全部失效。退出 GUI（Cmd+Q），然后重新加载 LaunchAgent（此时服务仍是已加载状态，直接 `bootstrap` 会报 `Bootstrap failed: 5`，必须先 `bootout`）：
+
+```bash
+launchctl bootout gui/$(id -u)/com.user.proxybridge.gemini 2>/dev/null
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.user.proxybridge.gemini.plist
+```
 
 **同时开着 Surge 增强模式 / Proxifier / 公司 VPN，报 DNS 权限错误？**
 macOS 全局只允许一个 DNS 代理提供者，会冲突。重跑安装脚本加 `--no-dns` 关掉 ProxyBridge 的 DNS 代理即可；按进程匹配的规则不受影响，只是按域名匹配的规则会失效。

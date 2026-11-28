@@ -37,7 +37,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           {
-            echo "## gemini-no-tun ${GITHUB_REF_NAME} — 双击安装包"
+            echo "## Gemini No TUN ${GITHUB_REF_NAME} — 双击安装包"
             echo
             echo "无需 TUN 模式，仅让 macOS 版 Gemini 桌面端走本地代理。"
             echo
@@ -88,5 +88,5 @@ jobs:
           gh release create "$GITHUB_REF_NAME" \
             dist/gemini-no-tun-*.pkg \
             dist/SHA256SUMS.txt \
-            --title "gemini-no-tun ${GITHUB_REF_NAME} — 双击安装包" \
+            --title "Gemini No TUN ${GITHUB_REF_NAME} — 双击安装包" \
             --notes-file release-notes.md

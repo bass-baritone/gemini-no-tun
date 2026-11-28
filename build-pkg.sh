@@ -9,7 +9,7 @@
 set -euo pipefail
 export COPYFILE_DISABLE=1   # avoid ._ AppleDouble files in the payload
 
-VERSION="${VERSION:-1.1.1}"
+VERSION="${VERSION:-1.2.0}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${OUT:-$HERE/dist/gemini-no-tun-$VERSION.pkg}"
 DOWNLOADS_JSON="https://download.interceptsuite.com/proxybridge.json"
@@ -87,7 +87,7 @@ SOFTWARE.
 EOF
 
 cat > "$RES/README.txt" <<EOF
-gemini-no-tun $VERSION
+Gemini No TUN $VERSION
 =====================
 
 让 Gemini 桌面版走你本机的代理，不开启 TUN / 全局 VPN。
@@ -127,7 +127,7 @@ cat > "$RES/welcome.html" <<'HTML'
 </style>
 </head>
 <body>
-  <h1>gemini-no-tun</h1>
+  <h1>Gemini No TUN</h1>
   <p class="sub">无需 TUN 模式，仅让 macOS 版 Gemini 桌面端走本地代理</p>
   <ul>
     <li>内嵌<b>官方已公证</b>的 ProxyBridge（未做任何修改），无需另外下载</li>
@@ -263,7 +263,7 @@ python3 - "$WORK/dist.xml" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p, encoding="utf-8").read()
-extra = ('  <title>gemini-no-tun</title>\n'
+extra = ('  <title>Gemini No TUN</title>\n'
          '  <welcome file="welcome.html" mime-type="text/html"/>\n'
          '  <conclusion file="conclusion.html" mime-type="text/html"/>\n'
          '  <readme file="README.txt" mime-type="text/plain"/>\n'

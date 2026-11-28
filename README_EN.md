@@ -1,11 +1,19 @@
-# gemini-no-tun
+<div align="center">
 
 [简体中文](./README.md) | English
+
+<img src="./docs/icon.png" alt="gemini-no-tun icon" width="96" height="96" />
+
+# Gemini No TUN
+
+**Route only the Gemini desktop app through your local proxy — no TUN mode**
 
 [![shellcheck](https://github.com/bass-baritone/gemini-no-tun/actions/workflows/shellcheck.yml/badge.svg)](https://github.com/bass-baritone/gemini-no-tun/actions/workflows/shellcheck.yml)
 [![Latest release](https://img.shields.io/github/v/release/bass-baritone/gemini-no-tun)](https://github.com/bass-baritone/gemini-no-tun/releases)
 ![macOS 13+](https://img.shields.io/badge/macOS-13%2B-black)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+</div>
 
 Route **only** the Gemini desktop app (`/Applications/Gemini.app`) through your local
 HTTP/SOCKS5 proxy — **without** enabling TUN / global VPN mode.
@@ -77,7 +85,7 @@ Security-minded users can pin the release tag and set `REPO_REF` so the matching
 uninstaller is fetched from the same ref:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/v1.1.1/install.sh | REPO_REF=v1.1.1 bash
+curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/v1.2.0/install.sh | REPO_REF=v1.2.0 bash
 ```
 
 Or clone it to pass options:
@@ -108,7 +116,8 @@ Open Gemini.app, then confirm routing is on (`Redirecting traffic.` in the log):
 tail -f ~/Library/Logs/gemini-no-tun.log
 
 # all Gemini connections should point at your proxy port, none stuck in SYN_SENT
-lsof -nP -a -p "$(pgrep -f '/Applications/Gemini.app/Contents/MacOS/Gemini' | head -1)" -iTCP
+# (matches /Applications/Gemini.app and ~/Applications/Gemini.app)
+lsof -nP -a -p "$(pgrep -f 'Gemini.app/Contents/MacOS/Gemini' | head -1)" -iTCP
 ```
 
 ```bash
@@ -134,8 +143,14 @@ curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/main/un
 
 **I opened the ProxyBridge GUI and the rules stopped working. What now?**
 The GUI and the CLI control the same system extension; the GUI takes it over with its
-own (empty) profile. Quit the GUI (Cmd+Q) and re-run
-`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.user.proxybridge.gemini.plist`.
+own (empty) profile. Quit the GUI (Cmd+Q), then reload the LaunchAgent — the job is
+still loaded at that point, so a bare `bootstrap` fails with `Bootstrap failed: 5`;
+`bootout` first:
+
+```bash
+launchctl bootout gui/$(id -u)/com.user.proxybridge.gemini 2>/dev/null
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.user.proxybridge.gemini.plist
+```
 
 **Surge enhanced mode / Proxifier / a corporate VPN conflicts with the DNS proxy?**
 macOS allows only one DNS proxy provider at a time. Re-run the installer with
