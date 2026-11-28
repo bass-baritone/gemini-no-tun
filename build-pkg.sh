@@ -110,6 +110,74 @@ gemini-no-tun $VERSION
 EOF
 cp "$HERE/LICENSE" "$RES/LICENSE.txt"
 
+# --- installer pages (installer UI text is user-facing: keep it Chinese) -----
+cat > "$RES/welcome.html" <<'HTML'
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
+         color: #1d1d1f; margin: 0; padding: 46px 60px; line-height: 1.65; }
+  h1 { font-size: 28px; font-weight: 600; margin: 0 0 6px; }
+  p.sub { color: #6e6e73; margin: 0 0 28px; font-size: 15px; }
+  li { margin: 10px 0; }
+  .note { background: #f5f5f7; border-radius: 10px; padding: 14px 18px;
+          margin-top: 30px; font-size: 13px; color: #515154; }
+</style>
+</head>
+<body>
+  <h1>gemini-no-tun</h1>
+  <p class="sub">无需 TUN 模式，仅让 macOS 版 Gemini 桌面端走本地代理</p>
+  <ul>
+    <li>内嵌<b>官方已公证</b>的 ProxyBridge（未做任何修改），无需另外下载</li>
+    <li>自动探测本机代理端口（Clash Verge Rev 7897 / ClashX·mihomo 7890 / Surge 6152·6153 等）</li>
+    <li>只代理 Gemini 一个应用，其他软件完全不受影响</li>
+    <li>自动配置开机自启，日志超过 10 MB 自动清理</li>
+  </ul>
+  <div class="note">
+    安装完成后还有一步手动操作（只需一次）：在
+    <b>系统设置 → 通用 → 登录项与扩展 → 网络扩展</b> 中开启 <b>ProxyBridge</b>。
+    请先启动你的代理软件（Clash / Surge / mihomo 等）再继续。
+  </div>
+</body>
+</html>
+HTML
+
+cat > "$RES/conclusion.html" <<HTML
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
+         color: #1d1d1f; margin: 0; padding: 46px 60px; line-height: 1.65; }
+  h1 { font-size: 26px; font-weight: 600; margin: 0 0 22px; }
+  li { margin: 12px 0; }
+  code { background: #f5f5f7; border-radius: 5px; padding: 2px 7px;
+         font-size: 12.5px; }
+  .note { background: #fff8e6; border-radius: 10px; padding: 14px 18px;
+          margin-top: 26px; font-size: 13px; color: #6b5b1e; }
+</style>
+</head>
+<body>
+  <h1>安装完成，还差最后一步</h1>
+  <ol>
+    <li><b>允许网络扩展</b>（只需一次）：<br>
+        打开 <b>系统设置 → 通用 → 登录项与扩展 → 网络扩展</b>，开启 <b>ProxyBridge</b>。</li>
+    <li>打开 <b>Gemini.app</b>，正常使用。</li>
+  </ol>
+  <p>系统扩展批准晚一点也没关系：后台会自动重试，无需重装。</p>
+  <div class="note">
+    日志：<code>$BASE/install.log</code>（安装）与
+    <code>~/Library/Logs/gemini-no-tun.log</code>（运行）。<br>
+    卸载：在终端运行 <code>~/.config/gemini-no-tun/uninstall.sh</code>。<br>
+    注意：不要打开 ProxyBridge 的图形界面，它会接管扩展导致规则失效。
+  </div>
+</body>
+</html>
+HTML
+
 # --- postinstall ------------------------------------------------------------
 cat > "$SCRIPTS/postinstall" <<EOF
 #!/bin/bash
@@ -196,6 +264,8 @@ import sys
 p = sys.argv[1]
 s = open(p, encoding="utf-8").read()
 extra = ('  <title>gemini-no-tun</title>\n'
+         '  <welcome file="welcome.html" mime-type="text/html"/>\n'
+         '  <conclusion file="conclusion.html" mime-type="text/html"/>\n'
          '  <readme file="README.txt" mime-type="text/plain"/>\n'
          '  <license file="LICENSE.txt" mime-type="text/plain"/>\n')
 if "<title>" not in s:

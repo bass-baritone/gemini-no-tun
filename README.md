@@ -1,196 +1,154 @@
+<div align="center">
+
+简体中文 · [English](./README_EN.md)
+
 # gemini-no-tun
+
+**无需 TUN 模式，仅让 macOS 版 Gemini 桌面端走本地代理**
 
 [![shellcheck](https://github.com/bass-baritone/gemini-no-tun/actions/workflows/shellcheck.yml/badge.svg)](https://github.com/bass-baritone/gemini-no-tun/actions/workflows/shellcheck.yml)
 [![Latest release](https://img.shields.io/github/v/release/bass-baritone/gemini-no-tun)](https://github.com/bass-baritone/gemini-no-tun/releases)
+![macOS 13+](https://img.shields.io/badge/macOS-13%2B-black)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-[English](README.md) | [中文](README_ZH.md)
+[下载安装包](#安装方式一直接下载-pkg-安装包推荐非技术用户) · [一键脚本](#安装方式二命令行脚本进阶用户) · [常见代理端口](#使用前提与常见代理端口速查表) · [常见问题](#常见问题faq) · [卸载方法](#验证生效日常管理与彻底卸载) · [English](./README_EN.md)
 
-Route **only** the Gemini desktop app (`/Applications/Gemini.app`) through your local
-HTTP/SOCKS5 proxy — **without** enabling TUN / global VPN mode.
+<!-- 预览图占位：将截图放入 docs/preview.png 后取消下一行注释 -->
+<!-- ![gemini-no-tun 预览](./docs/preview.png) -->
 
-macOS apps built on `Network.framework` (Gemini is one of them) ignore the system
-proxy settings and connect directly to Google IPs, which then fail or hang. The usual
-workarounds are a full TUN mode or a browser. This project does neither: it intercepts
-the traffic of a single application and sends it to the proxy you already run
-(Clash, Surge, sing-box, mihomo, ...).
+</div>
 
-Everything else on your Mac keeps its normal route.
+## 解决什么问题
 
-## How it works
+macOS 原生 Gemini 应用基于 `Network.framework`，**不读系统代理设置**，会直连 Google 的 IP，结果就是不开 TUN 一直转圈。开全局 TUN 又会影响国内软件、公司内网和续航。这个工具通过一个网络扩展只拦截 Gemini 这一个进程的流量，转发到你本机已在运行的代理（Clash、Surge、mihomo、sing-box 等），其他软件完全不受影响。
 
-It wraps [ProxyBridge](https://github.com/InterceptSuite/ProxyBridge) (MIT licensed),
-which installs a macOS **Network Extension** and redirects the TCP/UDP traffic of the
-processes you list to a proxy — no TUN interface, no default-route hijacking.
+## 安装方式一：直接下载 `.pkg` 安装包（推荐非技术用户）
 
-`install.sh`:
+从 [Releases 页面](https://github.com/bass-baritone/gemini-no-tun/releases) 下载 `.pkg`，双击安装即可。安装包会：
 
-1. checks that your proxy is reachable, then reuses it for downloads,
-2. installs the official ProxyBridge `.pkg` (downloaded, `--pkg /path/to.pkg`,
-   `--pkg https://…`, or skipped if a new-enough copy already exists; the package
-   and app signatures are verified before anything is copied),
-3. writes a profile that matches Gemini by its **bundle identifier**
-   (`com.google.GeminiMacOS`) when the app is present — the fallback `*Gemini*`
-   pattern would also catch unrelated apps like MacPaw's "Gemini 2" —
-4. installs a `LaunchAgent` that runs the CLI directly (launchd owns the PID, so
-   stop signals clear the extension rules; the log is capped at 10 MB), and
-5. waits for you to approve the system extension once, retrying in the background
-   until you do.
+- 内嵌**官方已公证的 ProxyBridge**（未做修改，版本与校验值见 Release 说明），无需另外下载；
+- 通过**真实代理握手**自动探测本机代理端口（7897 / 7890 / 6152 / 6153 / 1080 等），不会把普通本地服务误认成代理；
+- 自动配置开机自启，并弹窗引导完成下方一次性设置。
 
-## Requirements
+> **macOS 15 (Sequoia) 首次打开未签名 `.pkg` 的放行步骤**（只需一次）：
+>
+> 1. 双击 `.pkg`，macOS 拦截时点 **「完成」**；
+> 2. 打开 **系统设置 → 隐私与安全性**，拉到底部点 **「仍要打开」** → **「打开」**。
+>
+> 终端备选命令：`xattr -d com.apple.quarantine gemini-no-tun-<版本号>.pkg`，然后照常双击。
 
-- macOS 13 (Ventura) or later
-- A running local proxy, HTTP or SOCKS5 (default `socks5://127.0.0.1:7897`)
-- A proxy exit in a region Gemini supports (US / JP / SG / TW …). Hong Kong exits are
-  rejected by Google with `User location is not supported for the API use`.
-- Admin rights once, to approve the system extension
+> **一次性允许网络扩展**（只需一次，装完弹窗会自动打开设置页）：
+>
+> **系统设置 → 通用 → 登录项与扩展 → 网络扩展 → 开启 ProxyBridge**
+>
+> 晚一点再允许也没关系，后台会自动重试，无需重装。
 
-Common client ports: Clash Verge Rev **7897**, ClashX / mihomo **7890**,
-Surge **6152 (HTTP) / 6153 (SOCKS5)**, V2RayN **10808**. The `.pkg` installer probes
-these for you with a real proxy handshake (not just an open TCP port).
+## 使用前提与常见代理端口速查表
 
-## Install (recommended for non-technical users)
+- macOS 13（Ventura）或更高
+- 一个正在运行的本地代理，HTTP 或 SOCKS5
+- 管理员权限一次，用于批准网络扩展
 
-Download the `.pkg` from the
-[Releases page](https://github.com/bass-baritone/gemini-no-tun/releases), double-click it
-and follow the installer. The package:
+| 代理客户端 | 默认端口 |
+|---|---|
+| Clash Verge Rev | `7897` |
+| ClashX / mihomo | `7890` |
+| Surge | `6152` (HTTP) / `6153` (SOCKS5) |
+| V2RayN | `10808` |
 
-- bundles the **official, Apple-notarized ProxyBridge build** (unmodified; version and
-  upstream SHA256 are listed in every release's notes), so nothing else needs
-  downloading,
-- detects your local proxy port automatically (7897 / 7890 / 6152 / 6153 / 1080 …),
-- installs the rule and the login agent,
-- opens System Settings and reminds you to allow the network extension once.
+> ⚠️ **请勿使用香港节点**：Google 会按出口地区拒绝，报
+> `User location is not supported for the API use`。请使用美国 / 日本 / 新加坡 / 台湾
+> 等 Gemini 支持地区的节点。
 
-The `.pkg` is **unsigned** (an Apple Developer ID certificate costs $99/year). On
-macOS 15 (Sequoia) the old right-click → Open bypass is gone:
+## 安装方式二：命令行脚本（进阶用户）
 
-1. Double-click the `.pkg` and click **Done** when macOS refuses to open it.
-2. Open **System Settings → Privacy & Security** and click **Open Anyway** near the
-   bottom, then **Open**.
-
-Terminal alternative: `xattr -d com.apple.quarantine gemini-no-tun-<version>.pkg`,
-then double-click as usual. If you own a Developer ID, sign the package with
-`productsign` and submit it via `xcrun notarytool` + `xcrun stapler staple` to remove
-this step entirely.
-
-### Script install
-
-One command (downloads and installs the latest official ProxyBridge build):
+一条命令（自动下载并验签最新官方 ProxyBridge）：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/main/install.sh | bash
 ```
 
-Security-minded users can pin the version instead of tracking `main`; set `REPO_REF`
-so the fallback uninstaller fetch matches the same ref:
+注重安全可锁定版本 Tag，并用 `REPO_REF` 让配套卸载脚本也锁定同一版本：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/v1.1.1/install.sh | REPO_REF=v1.1.1 bash
 ```
 
-Or clone it to pass options:
+克隆后可传参数：
 
 ```bash
 git clone https://github.com/bass-baritone/gemini-no-tun.git
 cd gemini-no-tun
-./install.sh                      # socks5://127.0.0.1:7897
-./install.sh --port 7890          # different port
+./install.sh                      # 默认 socks5://127.0.0.1:7897
+./install.sh --port 7890          # 换端口
 ./install.sh --type http --port 8080
-./install.sh --pkg ~/Downloads/ProxyBridge.pkg   # offline / pinned version
-./install.sh --no-dns             # something else on this Mac owns the DNS proxy
-./install.sh --process 'com.google.GeminiMacOS'  # override the match rule
-./install.sh --verbose 2          # log every connection (debugging)
-./install.sh --yes                # never prompt for non-security questions
+./install.sh --pkg ~/Downloads/ProxyBridge.pkg   # 离线 / 固定版本
+./install.sh --no-dns             # 其他软件占用了 DNS 代理时用
+./install.sh --process 'com.google.GeminiMacOS'  # 手动指定匹配规则
+./install.sh --verbose 2          # 记录每条连接（排查用，级别 1-3）
+./install.sh --yes                # 非安全类确认全部自动通过
+./install.sh --allow-unsigned     # 仅在签名校验失败时用于放行（--yes 不会放行）
 ```
 
-Environment variables work with the one-liner too, e.g.
-`PROXY_PORT=7890 bash <(curl -fsSL <the-url>)`.
+> 💡 **更换代理端口或协议，只需重新执行一次安装脚本传入新参数即可平滑覆盖更新，无需手动改 JSON，也不用重启系统。**
 
-Notes:
+## 验证生效、日常管理与彻底卸载
 
-- **Re-running the installer is the way to change settings.** Pass the new
-  `--port` / `--type` / `--host` and it overwrites the profile and restarts the
-  agent in place — no manual JSON editing, no reboot.
-- If the proxy is unreachable and no terminal is attached (plain `curl | bash`),
-  the installer **aborts**. Add `--yes` to continue anyway; interactive runs
-  prompt through `/dev/tty`.
-- With `--type http` the rule is TCP-only: HTTP proxies cannot forward UDP.
-  Gemini falls back to TCP (QUIC/HTTP3 disabled) automatically.
-- DNS proxying conflicts with anything else that owns the macOS DNS proxy
-  (Surge enhanced mode, Proxifier, corporate VPNs). `--no-dns` disables it;
-  per-process rules still work without DNS, but hostname-based rules would not.
-- Signature failures (a corrupt or tampered download) are never bypassed by
-  `--yes`; only the explicit `--allow-unsigned` flag overrides them.
-
-During install macOS asks you to allow the network extension **once**:
-
-> System Settings → General → Login Items & Extensions → Network Extensions → enable **ProxyBridge**
-
-(or: System Settings → Privacy & Security → *Allow* the InterceptSuite system software).
-
-Then open Gemini.app. The agent logs to `~/Library/Logs/gemini-no-tun.log`; once you
-see `Redirecting traffic.` routing is on. The default log level 1 records errors only —
-re-run the installer with `--verbose 2` if you want one line per connection:
-
-```
-[18:34:14] TCP Gemini -> 172.217.118.4:443 via SOCKS5 127.0.0.1:7897
-[18:34:15] UDP Gemini -> 10.211.14.112:53 via SOCKS5
-```
-
-## Verify
+打开 Gemini.app，看日志确认转发已生效（`Redirecting traffic.` 出现即生效）：
 
 ```bash
-# all Gemini connections should point at your proxy port, none should be stuck in SYN_SENT
+tail -f ~/Library/Logs/gemini-no-tun.log
+
+# 所有 Gemini 连接应指向代理端口，没有卡在 SYN_SENT 的
 lsof -nP -a -p "$(pgrep -f '/Applications/Gemini.app/Contents/MacOS/Gemini' | head -1)" -iTCP
 ```
 
-## Manage
-
 ```bash
-# stop (Gemini goes back to direct connections)
+# 临时停止（Gemini 恢复直连）
 launchctl bootout gui/$(id -u)/com.user.proxybridge.gemini
 
-# start again
+# 重新启动
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.user.proxybridge.gemini.plist
 ```
 
-The LaunchAgent has `RunAtLoad = true` and restarts automatically after a crash
-(restarts are throttled to one per 10 s), so approving the system extension late
-still works without reinstalling. The approval survives reboots; only major macOS
-upgrades may ask again.
-
-## Uninstall
+卸载：
 
 ```bash
-~/.config/gemini-no-tun/uninstall.sh         # installed by install.sh
-./uninstall.sh                               # from a git clone
-./uninstall.sh --keep-app                    # keeps ProxyBridge.app installed
+~/.config/gemini-no-tun/uninstall.sh         # install.sh 会装好一份
+./uninstall.sh                               # git clone 的话
+./uninstall.sh --keep-app                    # 保留 ProxyBridge.app
 
-# remote (no clone needed):
+# 远程卸载（无需克隆）：
 curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/main/uninstall.sh | bash
 ```
 
-## Notes and limits
+## 常见问题（FAQ）
 
-- **Do not open the ProxyBridge GUI while this setup is active.** The GUI and the CLI
-  share the same system extension; the GUI takes it over with its own (empty) profile
-  and your rules stop applying. If that happens, quit the GUI and re-run
-  `launchctl bootstrap ...`.
-- The agent runs ProxyBridge at verbosity 1 (errors only). The runner truncates the
-  log automatically once it exceeds 10 MB; temporarily raising the level to 2 or 3
-  shows every connection.
-- Only traffic from the matched Gemini process/bundle is redirected. Nothing is routed
-  globally.
-- This is not affiliated with Google. "Gemini" is a trademark of Google LLC.
+**误打开了 ProxyBridge 图形界面，规则失效了怎么办？**
+GUI 和命令行控制同一个系统扩展，GUI 一打开就会用它自己的（空）配置接管，规则全部失效。退出 GUI（Cmd+Q），再执行一次 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.user.proxybridge.gemini.plist` 即可恢复。
 
-## Credits
+**同时开着 Surge 增强模式 / Proxifier / 公司 VPN，报 DNS 权限错误？**
+macOS 全局只允许一个 DNS 代理提供者，会冲突。重跑安装脚本加 `--no-dns` 关掉 ProxyBridge 的 DNS 代理即可；按进程匹配的规则不受影响，只是按域名匹配的规则会失效。
 
-- [ProxyBridge](https://github.com/InterceptSuite/ProxyBridge) — MIT, by InterceptSuite.
-  Two distribution paths, both compliant:
-  - **Script install** redistributes nothing: the installer downloads the current
-    official macOS build at install time and verifies its signature before use.
-  - **The `.pkg` release** embeds the official, Apple-notarized ProxyBridge package,
-    unmodified; the bundled version and its upstream SHA256 are recorded in
-    `THIRD_PARTY_LICENSES.txt` inside the package and in every release's notes.
-- MIT License, see [LICENSE](LICENSE).
+**用 HTTP 代理时 UDP / QUIC 怎么办？**
+HTTP 代理无法转发 UDP。`--type http` 时规则自动只匹配 TCP，Gemini 会回退到 TCP（QUIC/HTTP3 不可用），正常使用不受影响；需要 UDP 转发请换 SOCKS5 端口。
+
+**`.pkg` 为什么未签名？如何核对？有开发者账号怎么做？**
+Apple Developer ID 需要 $99/年，所以包未签名，首次打开按上文两步放行。安全性可以自行核对：每个 Release 附带 `SHA256SUMS.txt`（`shasum -a 256 -c SHA256SUMS.txt`），发布产物带 `gh attestation verify` 可验证的构建溯源，Release 说明里记录了内嵌 ProxyBridge 的版本号与上游 SHA-256，包内 `THIRD_PARTY_LICENSES.txt` 也有一份。有开发者账号时：`productsign` 签名 → `xcrun notarytool submit` 公证 → `xcrun stapler staple` 订合，即可彻底去掉放行步骤。
+
+## 工作原理简述
+
+底层是 [ProxyBridge](https://github.com/InterceptSuite/ProxyBridge) 的 macOS **网络扩展**（`NETransparentProxyProvider`），只把规则命中的进程流量重定向到代理——没有 TUN 网卡，不改默认路由。规则按 Gemini 的 **Bundle ID**（`com.google.GeminiMacOS`）精准匹配，不会误伤 MacPaw 的「Gemini 2」这类同名软件；未装 Gemini.app 时回退 `*Gemini*` 通配，可用 `--process` 覆盖。后台进程由 `launchd` 直接托管（exec 运行），停止信号能干净清空扩展规则，崩溃自动重启；日志超过 10 MB 自动截断。
+
+## 致谢与许可
+
+- 上游项目：[ProxyBridge](https://github.com/InterceptSuite/ProxyBridge)（[MIT 协议](https://github.com/InterceptSuite/ProxyBridge/blob/main/LICENSE)，InterceptSuite 开发）。本项目的两条分发路径均符合协议要求：
+  - **脚本安装**：不分发任何二进制，安装时实时下载官方版本并验签；
+  - **`.pkg` 安装包**：无修改内嵌官方已公证的 ProxyBridge，版本与上游 SHA-256 记录在包内 `THIRD_PARTY_LICENSES.txt` 及每个 Release 的说明中。
+
+- 项目协作致谢：
+  - **策划者**：Gemini Neon
+  - **辅助开发者**：DeepSeek V4
+  - **执行者**：GLM
+
+- 本项目与 Google LLC 无任何关联；"Gemini" 是 Google LLC 的商标。本项目以 [MIT License](LICENSE) 发布。

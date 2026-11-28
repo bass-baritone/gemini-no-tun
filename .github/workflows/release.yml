@@ -37,41 +37,56 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           {
-            echo "## gemini-no-tun ${GITHUB_REF_NAME}"
+            echo "## gemini-no-tun ${GITHUB_REF_NAME} — 双击安装包"
             echo
-            echo "Double-click installer: routes **only** the Gemini desktop app"
-            echo "through your local proxy, without TUN mode. 只代理 Gemini 桌面版，"
-            echo "不需要开启 TUN。"
+            echo "无需 TUN 模式，仅让 macOS 版 Gemini 桌面端走本地代理。"
             echo
-            echo "### Supply-chain info / 供应链信息"
+            echo "### macOS 15 (Sequoia) 首次打开（两步，只需一次）"
             echo
-            echo "The bundled ProxyBridge package is the official, Apple-notarized"
-            echo "build, unmodified. Verify before installing / 内嵌的 ProxyBridge 为"
-            echo "官方签名公证版本，未做任何修改，可按下方校验值核对："
+            echo "1. 双击 \`.pkg\`，macOS 拦截时点 **「完成」**；"
+            echo "2. 打开 **系统设置 → 隐私与安全性**，底部点 **「仍要打开」** → **「打开」**。"
+            echo
+            echo "终端备选：\`xattr -d com.apple.quarantine gemini-no-tun-${GITHUB_REF_NAME#v}.pkg\`"
+            echo
+            echo "### 安装后：一次性允许网络扩展"
+            echo
+            echo "**系统设置 → 通用 → 登录项与扩展 → 网络扩展 → 开启 ProxyBridge**"
+            echo
+            echo "批准晚一点也没关系，后台会自动重试，无需重装。然后打开 Gemini.app 即可。"
+            echo
+            echo "### 供应链信息"
+            echo
+            echo "内嵌的 ProxyBridge 为**官方签名公证版本，未做任何修改**，可按下方信息核对："
             echo
             echo '```'
             cat dist/PROXYBRIDGE_INFO.txt
             echo '```'
             echo
-            echo "### After install / 安装后"
+            echo "### 校验"
             echo
-            echo "One manual step (once): System Settings → General → Login Items &"
-            echo "Extensions → Network Extensions → enable **ProxyBridge**."
-            echo "系统设置 → 通用 → 登录项与扩展 → 网络扩展 → 打开 ProxyBridge（只需一次）。"
+            echo "下载后核对文件完整性："
             echo
-            echo "### Gatekeeper"
+            echo '```bash'
+            echo "shasum -a 256 -c SHA256SUMS.txt"
+            echo '```'
             echo
-            echo "The .pkg is unsigned (an Apple Developer ID costs USD 99/year). On"
-            echo "macOS 15+: double-click → **Done**, then System Settings → Privacy &"
-            echo "Security → **Open Anyway**. Or clear the quarantine flag first:"
-            echo "\`xattr -d com.apple.quarantine gemini-no-tun-${GITHUB_REF_NAME#v}.pkg\`"
+            echo "验证构建溯源（可选）："
             echo
-            echo "### Uninstall / 卸载"
+            echo '```bash'
+            echo "gh attestation verify gemini-no-tun-${GITHUB_REF_NAME#v}.pkg -R bass-baritone/gemini-no-tun"
+            echo '```'
             echo
-            echo "\`~/.config/gemini-no-tun/uninstall.sh\` (installed with the package)"
+            echo "### 卸载"
+            echo
+            echo "\`~/.config/gemini-no-tun/uninstall.sh\`（随安装包落盘）"
+            echo
+            echo "---"
+            echo
+            echo "English readme: [README_EN.md](https://github.com/bass-baritone/gemini-no-tun/blob/main/README_EN.md) ·"
+            echo "Routes **only** the Gemini desktop app through your local proxy, without TUN mode."
           } > release-notes.md
           gh release create "$GITHUB_REF_NAME" \
             dist/gemini-no-tun-*.pkg \
             dist/SHA256SUMS.txt \
-            --title "gemini-no-tun ${GITHUB_REF_NAME}" \
+            --title "gemini-no-tun ${GITHUB_REF_NAME} — 双击安装包" \
             --notes-file release-notes.md

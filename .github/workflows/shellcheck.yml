@@ -60,3 +60,4 @@ jobs:
           if bash ./install.sh --pkg http://example.com/a.pkg >/dev/null 2>&1; then echo "http:// --pkg must fail"; exit 1; fi
           if bash ./install.sh --process 'a"b' >/dev/null 2>&1; then echo "bad --process must fail"; exit 1; fi
           if bash ./install.sh --pkg /does/not/exist.pkg >/dev/null 2>&1; then echo "missing --pkg must fail"; exit 1; fi
+          if bash ./install.sh --verbose 0 >/dev/null 2>&1; then echo "--verbose 0 must fail (silent mode stalls the wait loop)"; exit 1; fi

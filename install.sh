@@ -19,7 +19,7 @@ NO_DNS="${NO_DNS:-0}"
 ALLOW_UNSIGNED=0          # --allow-unsigned: the only way past signature checks
 PROCESS_MATCH=""          # --process override; empty = auto-detect
 LOCAL_PKG=""              # --pkg value: a local file path or an https URL
-VERBOSE=1                 # CLI verbosity for the background agent (0-3)
+VERBOSE=1                 # CLI verbosity for the background agent (1-3)
 
 LABEL="com.user.proxybridge.gemini"
 APP="/Applications/ProxyBridge.app"
@@ -78,8 +78,9 @@ Options:
                   (default: exact Gemini match, or *Gemini* if Gemini.app is absent)
   --no-dns        Disable ProxyBridge's DNS proxy (use if you run Surge/Proxifier
                   enhanced mode, a VPN, or anything else that owns the DNS proxy)
-  --verbose N     CLI log level 0-3 (default 1). Use 2 while debugging to log
-                  every connection.
+  --verbose N     CLI log level 1-3 (default 1). Use 2 while debugging to log
+                  every connection. Level 0 is silent and not allowed: the
+                  installer watches the log for progress.
   --no-wait       Do not wait here for system-extension approval (used by the .pkg)
   -y, --yes       Assume yes for non-security prompts (also: YES=1)
   --allow-unsigned
@@ -111,7 +112,7 @@ while [[ $# -gt 0 ]]; do
     --no-dns) NO_DNS=1; shift ;;
     --verbose)
       [[ $# -ge 2 ]] || die "--verbose requires a value"
-      [[ "$2" =~ ^[0-3]$ ]] || die "--verbose must be 0-3"
+      [[ "$2" =~ ^[1-3]$ ]] || die "--verbose must be 1-3 (0 is silent and would stall the installer)"
       VERBOSE="$2"; shift 2 ;;
     --no-wait) NO_WAIT=1; shift ;;
     --allow-unsigned) ALLOW_UNSIGNED=1; shift ;;
@@ -500,10 +501,17 @@ launchctl bootstrap "gui/$(id -u)" "$PLIST"
 # installs (--no-wait) and wait-timeout exits still leave a local uninstaller.
 UNINSTALL_SRC=""
 self="${BASH_SOURCE[0]:-$0}"
-script_dir="$(cd "$(dirname "$self")" 2>/dev/null && pwd)" || script_dir=""
-if [[ -n "$script_dir" && -f "$script_dir/uninstall.sh" ]]; then
-  UNINSTALL_SRC="$script_dir/uninstall.sh"
-elif [[ "$self" == /dev/fd/* || "$self" == /dev/stdin || ! -f "$self" ]]; then
+# Only trust a sibling uninstaller when the installer itself comes from a real
+# local file. Under `curl | bash` $self can be the literal string "bash", whose
+# dirname is "." — copying "./uninstall.sh" from the user's cwd would grab an
+# unrelated file (or /dev/fd/* which is the piped script, not a directory).
+if [[ -f "$self" && "$self" != /dev/fd/* && "$self" != /dev/stdin ]]; then
+  script_dir="$(cd "$(dirname "$self")" 2>/dev/null && pwd)" || script_dir=""
+  if [[ -n "$script_dir" && -f "$script_dir/uninstall.sh" ]]; then
+    UNINSTALL_SRC="$script_dir/uninstall.sh"
+  fi
+fi
+if [[ -z "$UNINSTALL_SRC" ]]; then
   # Piped install (curl | bash): fetch the matching uninstaller, locked to
   # the same REPO_REF this installer came from.
   UNINSTALL_SRC="$WORK_DIR/uninstall.sh"
@@ -557,6 +565,7 @@ for _ in $(seq 1 60); do
     echo "=============================================================="
     echo " System Settings > General > Login Items & Extensions"
     echo "   > Network Extensions > enable ProxyBridge"
+    echo " 系统设置 → 通用 → 登录项与扩展 → 网络扩展 → 开启 ProxyBridge"
     echo " (or Privacy & Security > Allow InterceptSuite system software)"
     echo
     open "x-apple.systempreferences:com.apple.LoginItems-Settings.extension" >/dev/null 2>&1 || true
