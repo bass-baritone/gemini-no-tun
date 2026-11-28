@@ -34,7 +34,25 @@ processes you list to a proxy — no TUN interface, no default-route hijacking.
   rejected by Google with `User location is not supported for the API use`.
 - Admin rights once, to approve the system extension
 
-## Install
+## Install (recommended for non-technical users)
+
+Download `gemini-no-tun-1.0.0.pkg` from the
+[Releases page](https://github.com/bass-baritone/gemini-no-tun/releases), double-click it
+and follow the installer. The package:
+
+- bundles ProxyBridge.app, so nothing else needs downloading,
+- detects your local proxy port automatically (7897 / 7890 / 1080 / 8080 …),
+- installs the rule and the login agent,
+- opens System Settings and reminds you to allow the network extension once.
+
+The `.pkg` is **unsigned** (an Apple Developer ID certificate costs $99/year).
+On a Mac downloaded from GitHub, right-click the `.pkg` → **Open** → **Open** to bypass
+Gatekeeper. After that the installer runs normally. Once you have a Developer ID you
+can run `codesign`/`notarize` on the pkg and skip this step.
+
+The script below is equivalent and useful if you want to pass options.
+
+### Script install
 
 One command:
 

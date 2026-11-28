@@ -23,6 +23,7 @@ DOWNLOADS_JSON="https://download.interceptsuite.com/proxybridge.json"
 # Fallback used when the metadata endpoint is unreachable.
 PINNED_PKG="https://github.com/InterceptSuite/ProxyBridge/releases/download/v4.1.3_Macos/ProxyBridge-v4.1.3-Universal-Installer.pkg"
 LOCAL_PKG=""
+NO_WAIT="${NO_WAIT:-0}"
 
 usage() {
   cat <<'EOF'
@@ -33,9 +34,10 @@ Options:
   --port PORT     Proxy port (default: 7897)
   --type TYPE     Proxy type: socks5 or http (default: socks5)
   --pkg PATH      Use a local ProxyBridge .pkg instead of downloading
+  --no-wait       Do not wait here for system-extension approval (used by the .pkg)
   -h, --help      Show this help
 
-Environment variables PROXY_HOST, PROXY_PORT, PROXY_TYPE are also supported.
+Environment variables PROXY_HOST, PROXY_PORT, PROXY_TYPE, NO_WAIT are also supported.
 EOF
 }
 
@@ -45,6 +47,7 @@ while [[ $# -gt 0 ]]; do
     --port) PROXY_PORT="$2"; shift 2 ;;
     --type) PROXY_TYPE="$2"; shift 2 ;;
     --pkg)  LOCAL_PKG="$2"; shift 2 ;;
+    --no-wait) NO_WAIT=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage; exit 2 ;;
   esac
@@ -80,8 +83,12 @@ if ! curl -sS -m 15 -x "$TEST_PROXY" -o /dev/null https://www.google.com/; then
   echo
   echo "Warning: could not reach https://www.google.com/ through $TEST_PROXY"
   echo "Make sure your proxy client (Clash, Surge, etc.) is running and the port is correct."
-  read -r -p "Continue anyway? [y/N] " answer
-  [[ "$answer" =~ ^[Yy]$ ]] || exit 1
+  if [[ -t 0 ]]; then
+    read -r -p "Continue anyway? [y/N] " answer
+    [[ "$answer" =~ ^[Yy]$ ]] || exit 1
+  else
+    echo "Non-interactive mode: continuing anyway."
+  fi
 fi
 
 # --- 2. Install ProxyBridge.app --------------------------------------------
@@ -182,8 +189,37 @@ cat > "$PROFILE" <<EOF
 EOF
 
 # --- 4. Install the LaunchAgent -------------------------------------------
-echo "==> Installing LaunchAgent: $PLIST"
+# The wrapper retries until the macOS network extension has been approved,
+# so approving it minutes (or days) later still works without a reinstall.
+RUNNER="$CONFIG_DIR/run.sh"
+echo "==> Writing runner: $RUNNER"
 mkdir -p "$HOME/Library/LaunchAgents"
+cat > "$RUNNER" <<EOF
+#!/bin/sh
+BIN="$APP/Contents/MacOS/ProxyBridge"
+PROFILE="$PROFILE"
+LOG="$LOG"
+CONF="$CONFIG_DIR"
+HINT="\$CONF/settings-opened"
+while :; do
+  # The GUI owns the same extension. Do not fight it.
+  if pgrep -fl 'ProxyBridge.app/Contents/MacOS/ProxyBridge' | grep -v -- '--profile' | grep -q .; then
+    echo "[\$(date)] ProxyBridge GUI is running; CLI stopped." >> "\$LOG"
+    exit 0
+  fi
+  cat "\$PROFILE" | "\$BIN" --profile - --verbose 2 >> "\$LOG" 2>&1
+  [ -f "\$CONF/stop" ] && exit 0
+  if grep -q 'waiting for your approval' "\$LOG" 2>/dev/null && [ ! -f "\$HINT" ]; then
+    touch "\$HINT"
+    open 'x-apple.systempreferences:com.apple.LoginItems-Settings.extension' >/dev/null 2>&1 || true
+  fi
+  echo "[\$(date)] ProxyBridge exited; retrying in 15s. Approve the extension in System Settings." >> "\$LOG"
+  sleep 15
+done
+EOF
+chmod +x "$RUNNER"
+rm -f "$CONFIG_DIR/stop" "$CONFIG_DIR/settings-opened"
+
 cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -193,9 +229,7 @@ cat > "$PLIST" <<EOF
   <string>$LABEL</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/bin/sh</string>
-    <string>-c</string>
-    <string>cat "$PROFILE" | "$APP/Contents/MacOS/ProxyBridge" --profile - --verbose 2 &gt;&gt; "$LOG" 2&gt;&amp;1</string>
+    <string>$RUNNER</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
@@ -223,6 +257,17 @@ launchctl bootout "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
 
 # --- 5. Wait for the system extension -------------------------------------
+if [[ "$NO_WAIT" == "1" ]]; then
+  cat <<EOF
+
+Installed. One manual step remains (once only):
+  System Settings > General > Login Items & Extensions > Network Extensions
+  > enable ProxyBridge
+The installer will guide you through it. Gemini.app will work right after that.
+EOF
+  exit 0
+fi
+
 HINTED=0
 for _ in $(seq 1 60); do
   if grep -q "Redirecting traffic" "$LOG" 2>/dev/null; then
