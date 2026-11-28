@@ -19,7 +19,9 @@ PROFILE="$CONFIG_DIR/gemini.pbprofile"
 LOG_DIR="$HOME/Library/Logs"
 LOG="$LOG_DIR/gemini-no-tun.log"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-REPO="InterceptSuite/ProxyBridge"
+DOWNLOADS_JSON="https://download.interceptsuite.com/proxybridge.json"
+# Fallback used when the metadata endpoint is unreachable.
+PINNED_PKG="https://github.com/InterceptSuite/ProxyBridge/releases/download/v4.1.3_Macos/ProxyBridge-v4.1.3-Universal-Installer.pkg"
 LOCAL_PKG=""
 
 usage() {
@@ -117,24 +119,23 @@ if [[ -d "$APP" ]]; then
   echo "==> ProxyBridge.app is already installed."
 else
   if [[ -z "$LOCAL_PKG" ]]; then
-    echo "==> Looking up the latest ProxyBridge release..."
-    API="https://api.github.com/repos/$REPO/releases/latest"
-    if [[ -n "${GITHUB_TOKEN:-}" ]]; then
-      RELEASE_JSON="$(curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" "$API")"
-    else
-      RELEASE_JSON="$(curl -fsSL "$API")"
+    # The upstream has separate releases per OS (e.g. "latest" may be Linux),
+    # so use the first-party download metadata rather than /releases/latest.
+    echo "==> Looking up the latest ProxyBridge macOS build..."
+    LOCAL_PKG=""
+    if META="$(curl -fsSL -m 30 "$DOWNLOADS_JSON" 2>/dev/null)"; then
+      MACOS_BLOCK="$(printf '%s' "$META" | tr -d '\n' \
+        | sed -E 's/.*"macos"[[:space:]]*:[[:space:]]*\{([^}]*)\}.*/\1/')"
+      LOCAL_PKG="$(printf '%s' "$MACOS_BLOCK" \
+        | grep -oE '"download"[[:space:]]*:[[:space:]]*"[^"]+"' \
+        | head -1 \
+        | sed -E 's/.*"([^"]+)"/\1/')"
     fi
-    LOCAL_PKG="$(printf '%s' "$RELEASE_JSON" \
-      | grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]+"' \
-      | sed -E 's/.*"(https:[^"]+)"/\1/' \
-      | grep -iE '\.pkg$' \
-      | head -1)"
-    if [[ -z "$LOCAL_PKG" ]]; then
-      echo "Error: could not find a macOS .pkg in the latest release (GitHub API rate limit?)." >&2
-      echo "Download it manually from https://github.com/$REPO/releases" >&2
-      echo "then rerun: ./install.sh --pkg /path/to/ProxyBridge.pkg" >&2
-      exit 1
-    fi
+    case "$LOCAL_PKG" in
+      https://*.pkg) ;;
+      *) echo "==> Metadata unavailable; using pinned build $PINNED_PKG"
+         LOCAL_PKG="$PINNED_PKG" ;;
+    esac
   fi
 
   echo "==> Downloading ProxyBridge from: $LOCAL_PKG"
