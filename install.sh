@@ -1,0 +1,267 @@
+#!/usr/bin/env bash
+# gemini-no-tun installer
+#
+# Routes only the Gemini desktop app through your local HTTP/SOCKS5 proxy,
+# without enabling a global TUN/VPN mode.
+#
+# Based on ProxyBridge (MIT) by InterceptSuite:
+#   https://github.com/InterceptSuite/ProxyBridge
+set -euo pipefail
+
+PROXY_HOST="${PROXY_HOST:-127.0.0.1}"
+PROXY_PORT="${PROXY_PORT:-7897}"
+PROXY_TYPE="${PROXY_TYPE:-socks5}"
+
+LABEL="com.user.proxybridge.gemini"
+APP="/Applications/ProxyBridge.app"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/gemini-no-tun"
+PROFILE="$CONFIG_DIR/gemini.pbprofile"
+LOG_DIR="$HOME/Library/Logs"
+LOG="$LOG_DIR/gemini-no-tun.log"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+REPO="InterceptSuite/ProxyBridge"
+LOCAL_PKG=""
+
+usage() {
+  cat <<'EOF'
+Usage: ./install.sh [options]
+
+Options:
+  --host HOST     Proxy host (default: 127.0.0.1)
+  --port PORT     Proxy port (default: 7897)
+  --type TYPE     Proxy type: socks5 or http (default: socks5)
+  --pkg PATH      Use a local ProxyBridge .pkg instead of downloading
+  -h, --help      Show this help
+
+Environment variables PROXY_HOST, PROXY_PORT, PROXY_TYPE are also supported.
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --host) PROXY_HOST="$2"; shift 2 ;;
+    --port) PROXY_PORT="$2"; shift 2 ;;
+    --type) PROXY_TYPE="$2"; shift 2 ;;
+    --pkg)  LOCAL_PKG="$2"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "Unknown option: $1" >&2; usage; exit 2 ;;
+  esac
+done
+
+case "$PROXY_TYPE" in
+  socks5|http) ;;
+  *) echo "Error: --type must be socks5 or http" >&2; exit 2 ;;
+esac
+
+if [[ "$(uname -s)" != "Darwin" ]]; then
+  echo "Error: this installer is for macOS only." >&2
+  exit 1
+fi
+
+OS_MAJOR="$(sw_vers -productVersion | cut -d. -f1)"
+if [[ "${OS_MAJOR:-0}" -lt 13 ]]; then
+  echo "Error: macOS 13 (Ventura) or later is required." >&2
+  exit 1
+fi
+
+echo "==> Target proxy: $PROXY_TYPE://$PROXY_HOST:$PROXY_PORT"
+
+# --- 1. Check that the proxy is reachable -----------------------------------
+if [[ "$PROXY_TYPE" == "socks5" ]]; then
+  TEST_PROXY="socks5h://$PROXY_HOST:$PROXY_PORT"
+else
+  TEST_PROXY="http://$PROXY_HOST:$PROXY_PORT"
+fi
+
+echo "==> Testing proxy connectivity..."
+if ! curl -sS -m 15 -x "$TEST_PROXY" -o /dev/null https://www.google.com/; then
+  echo
+  echo "Warning: could not reach https://www.google.com/ through $TEST_PROXY"
+  echo "Make sure your proxy client (Clash, Surge, etc.) is running and the port is correct."
+  read -r -p "Continue anyway? [y/N] " answer
+  [[ "$answer" =~ ^[Yy]$ ]] || exit 1
+fi
+
+# --- 2. Install ProxyBridge.app --------------------------------------------
+install_app() {
+  local pkg="$1"
+  local tmp
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+
+  if ! pkgutil --expand-full "$pkg" "$tmp/expanded" >/dev/null 2>&1; then
+    echo "==> Could not extract the package; using the macOS installer (admin password required)."
+    sudo installer -pkg "$pkg" -target /
+    return
+  fi
+
+  local src
+  src="$(find "$tmp/expanded" -name 'ProxyBridge.app' -type d 2>/dev/null | head -1)"
+  if [[ -z "$src" ]]; then
+    echo "==> Could not find ProxyBridge.app in the package; using the macOS installer."
+    sudo installer -pkg "$pkg" -target /
+    return
+  fi
+
+  rm -rf "$APP"
+  if ! cp -R "$src" /Applications/ 2>/dev/null; then
+    echo "==> Copying to /Applications needs administrator rights."
+    sudo cp -R "$src" /Applications/
+  fi
+  xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
+  rm -rf "$tmp"
+  trap - EXIT
+}
+
+if [[ -d "$APP" ]]; then
+  echo "==> ProxyBridge.app is already installed."
+else
+  if [[ -z "$LOCAL_PKG" ]]; then
+    echo "==> Looking up the latest ProxyBridge release..."
+    API="https://api.github.com/repos/$REPO/releases/latest"
+    if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+      RELEASE_JSON="$(curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" "$API")"
+    else
+      RELEASE_JSON="$(curl -fsSL "$API")"
+    fi
+    LOCAL_PKG="$(printf '%s' "$RELEASE_JSON" \
+      | grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]+"' \
+      | sed -E 's/.*"(https:[^"]+)"/\1/' \
+      | grep -iE '\.pkg$' \
+      | head -1)"
+    if [[ -z "$LOCAL_PKG" ]]; then
+      echo "Error: could not find a macOS .pkg in the latest release (GitHub API rate limit?)." >&2
+      echo "Download it manually from https://github.com/$REPO/releases" >&2
+      echo "then rerun: ./install.sh --pkg /path/to/ProxyBridge.pkg" >&2
+      exit 1
+    fi
+  fi
+
+  echo "==> Downloading ProxyBridge from: $LOCAL_PKG"
+  TMP_PKG="$(mktemp -t proxybridge).pkg"
+  trap 'rm -f "$TMP_PKG"' EXIT
+  curl -fL "$LOCAL_PKG" -o "$TMP_PKG"
+  install_app "$TMP_PKG"
+  rm -f "$TMP_PKG"
+  trap - EXIT
+fi
+
+# --- 3. Write the per-app profile ------------------------------------------
+echo "==> Writing profile: $PROFILE"
+mkdir -p "$CONFIG_DIR" "$LOG_DIR"
+cat > "$PROFILE" <<EOF
+{
+  "name": "Gemini",
+  "trafficLoggingEnabled": true,
+  "closeToMenuBar": true,
+  "runAtStartup": false,
+  "dnsEnabled": true,
+  "proxyConfigs": [
+    {
+      "id": "local",
+      "name": "Local proxy",
+      "type": "$PROXY_TYPE",
+      "host": "$PROXY_HOST",
+      "port": $PROXY_PORT,
+      "sendDomain": true
+    }
+  ],
+  "proxyRules": [
+    {
+      "name": "Gemini",
+      "processNames": "*Gemini*",
+      "targetHosts": "*",
+      "targetPorts": "*",
+      "protocol": "BOTH",
+      "action": "local",
+      "enabled": true
+    }
+  ]
+}
+EOF
+
+# --- 4. Install the LaunchAgent -------------------------------------------
+echo "==> Installing LaunchAgent: $PLIST"
+mkdir -p "$HOME/Library/LaunchAgents"
+cat > "$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>cat "$PROFILE" | "$APP/Contents/MacOS/ProxyBridge" --profile - --verbose 2 &gt;&gt; "$LOG" 2&gt;&amp;1</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <false/>
+  <key>StandardOutPath</key>
+  <string>$LOG</string>
+  <key>StandardErrorPath</key>
+  <string>$LOG</string>
+</dict>
+</plist>
+EOF
+
+# The GUI app and the CLI share the same system extension: stop the GUI first.
+if pgrep -f "/Applications/ProxyBridge.app/Contents/MacOS/ProxyBridge" >/dev/null 2>&1; then
+  echo "==> Quitting the ProxyBridge GUI (the CLI needs the extension)..."
+  osascript -e 'quit app "ProxyBridge"' >/dev/null 2>&1 || true
+  sleep 2
+  pkill -f '/Applications/ProxyBridge.app/Contents/MacOS/ProxyBridge' >/dev/null 2>&1 || true
+fi
+
+echo "==> Starting ProxyBridge..."
+: > "$LOG"
+launchctl bootout "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || true
+launchctl bootstrap "gui/$(id -u)" "$PLIST"
+
+# --- 5. Wait for the system extension -------------------------------------
+HINTED=0
+for _ in $(seq 1 60); do
+  if grep -q "Redirecting traffic" "$LOG" 2>/dev/null; then
+    break
+  fi
+  if [[ "$HINTED" -eq 0 ]] && grep -q "waiting for your approval" "$LOG" 2>/dev/null; then
+    HINTED=1
+    echo
+    echo "=============================================================="
+    echo " ACTION REQUIRED (once): allow the ProxyBridge system extension"
+    echo "=============================================================="
+    echo " System Settings > General > Login Items & Extensions"
+    echo "   > Network Extensions > enable ProxyBridge"
+    echo " (or Privacy & Security > Allow InterceptSuite system software)"
+    echo
+    open "x-apple.systempreferences:com.apple.LoginItems-Settings.extension" >/dev/null 2>&1 || true
+    echo "Waiting for approval..."
+    echo
+  fi
+  sleep 5
+done
+
+if ! grep -q "Redirecting traffic" "$LOG" 2>/dev/null; then
+  echo
+  echo "Timed out waiting for the system extension." >&2
+  echo "Approve it in System Settings, then run:" >&2
+  echo "  launchctl bootstrap gui/$(id -u) \"$PLIST\"" >&2
+  exit 1
+fi
+
+cat <<EOF
+
+Done. Only Gemini.app traffic is routed through $PROXY_TYPE://$PROXY_HOST:$PROXY_PORT.
+
+Open Gemini.app and watch the connections:
+  tail -f "$LOG"
+
+Uninstall:
+  ./uninstall.sh
+
+Note: do not open the ProxyBridge GUI app while this setup is active. The GUI
+takes over the same system extension and stops the command-line rules.
+EOF
