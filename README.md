@@ -37,7 +37,7 @@ processes you list to a proxy — no TUN interface, no default-route hijacking.
 ## Install
 
 ```bash
-git clone https://github.com/<you>/gemini-no-tun.git
+git clone https://github.com/bass-baritone/gemini-no-tun.git
 cd gemini-no-tun
 ./install.sh                      # socks5://127.0.0.1:7897
 ./install.sh --port 7890          # different port
