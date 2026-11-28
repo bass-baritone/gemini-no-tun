@@ -36,6 +36,14 @@ processes you list to a proxy — no TUN interface, no default-route hijacking.
 
 ## Install
 
+One command:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/main/install.sh | bash
+```
+
+Or clone it to pass options:
+
 ```bash
 git clone https://github.com/bass-baritone/gemini-no-tun.git
 cd gemini-no-tun
@@ -44,6 +52,9 @@ cd gemini-no-tun
 ./install.sh --type http --port 8080
 ./install.sh --pkg ~/Downloads/ProxyBridge.pkg   # offline / pinned version
 ```
+
+Environment variables work with the one-liner too, e.g.
+`PROXY_PORT=7890 bash <(curl -fsSL <the-url>)`.
 
 During install macOS asks you to allow the network extension **once**:
 
