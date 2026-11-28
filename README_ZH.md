@@ -1,5 +1,9 @@
 # gemini-no-tun
 
+[![shellcheck](https://github.com/bass-baritone/gemini-no-tun/actions/workflows/shellcheck.yml/badge.svg)](https://github.com/bass-baritone/gemini-no-tun/actions/workflows/shellcheck.yml)
+[![Latest release](https://img.shields.io/github/v/release/bass-baritone/gemini-no-tun)](https://github.com/bass-baritone/gemini-no-tun/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 [English](README.md) | [中文](README_ZH.md)
 
 只把 **Gemini 桌面版**（`/Applications/Gemini.app`）的流量转发到你本机已有的
@@ -38,20 +42,29 @@ Mac 上其他所有应用都走原来的网络路径，完全不受影响。
 - 管理员权限一次，用于批准系统扩展
 
 常见客户端默认端口：Clash Verge Rev **7897**、ClashX / mihomo **7890**、
-Surge **6152/6153**、V2RayN **10808**。`.pkg` 安装器会自动探测这些端口。
+Surge **6152（HTTP）/ 6153（SOCKS5）**、V2RayN **10808**。`.pkg` 安装器会自动探测
+这些端口，且必须通过真实的代理握手（不是只看端口开着）。
 
 ## 安装（推荐给不熟命令行的用户）
 
 从 [Releases 页面](https://github.com/bass-baritone/gemini-no-tun/releases) 下载
 `.pkg`，双击安装即可。安装包会：
 
-- 内置 ProxyBridge.app，无需另外下载；
-- 自动探测本机代理端口（7897 / 7890 / 1080 / 8080 等）；
+- 内嵌**官方签名公证的 ProxyBridge**（未做任何修改；每个 Release 的说明里都列有
+  版本号与上游 SHA256），无需另外下载；
+- 自动探测本机代理端口（7897 / 7890 / 6152 / 6153 / 1080 等）；
 - 安装规则和开机自启；
 - 自动打开系统设置，提醒你允许网络扩展（只需一次）。
 
-`.pkg` **未签名**（Apple Developer ID 证书要 $99/年）。从 GitHub 下载后首次打开会报
-「身份不明的开发者」：右键 `.pkg` → **打开** → **打开** 即可绕过 Gatekeeper。
+`.pkg` **未签名**（Apple Developer ID 证书要 $99/年）。macOS 15（Sequoia）起已经
+没有「右键 → 打开」这条路了，改为：
+
+1. 双击 `.pkg`，macOS 拦截时点 **完成**；
+2. 打开 **系统设置 → 隐私与安全性**，拉到底部点 **仍要打开**，再点 **打开**。
+
+终端备选方案：`xattr -d com.apple.quarantine gemini-no-tun-<版本号>.pkg`，然后照常
+双击。如果你有自己的 Developer ID，用 `productsign` 签名、`xcrun notarytool` 公证
+并 `xcrun stapler staple` 订合后即可彻底去掉这一步。
 
 ### 脚本安装
 
@@ -61,10 +74,11 @@ Surge **6152/6153**、V2RayN **10808**。`.pkg` 安装器会自动探测这些�
 curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/main/install.sh | bash
 ```
 
-注重安全可以锁定版本，不跟随 `main`：
+注重安全可以锁定版本，不跟随 `main`；用 `REPO_REF` 让回退下载的卸载脚本也锁定同一
+版本：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/v1.1.0/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/v1.1.1/install.sh | REPO_REF=v1.1.1 bash
 ```
 
 或者克隆下来传参数：
@@ -79,13 +93,15 @@ cd gemini-no-tun
 ./install.sh --no-dns             # 本机已有别的软件占用 DNS 代理时用
 ./install.sh --process 'com.google.GeminiMacOS'  # 手动指定匹配规则
 ./install.sh --verbose 2          # 记录每条连接（排查用）
-./install.sh --yes                # 全部自动确认，不再询问
+./install.sh --yes                # 非安全类确认全部自动通过
 ```
 
 环境变量也支持，比如 `PROXY_PORT=7890 bash <(curl -fsSL <上面的url>)`。
 
 注意：
 
+- **改配置不需要手改 JSON**：直接带着新的 `--port` / `--type` / `--host` 重跑
+  `install.sh`，它会覆盖规则并平滑重启后台进程，不用重启系统。
 - 如果代理不通且没有终端可交互（纯 `curl | bash`），安装器会**直接中止**；
   要强行继续请加 `--yes`；交互式终端会通过 `/dev/tty` 询问。
 - `--type http` 时规则只有 TCP：HTTP 代理不能转发 UDP，Gemini 会自动回退到 TCP
@@ -93,6 +109,8 @@ cd gemini-no-tun
 - DNS 代理和 Surge 增强模式、Proxifier、公司 VPN 等互斥（macOS 只允许一个
   DNS 代理提供者）。`--no-dns` 可以关掉它；按进程匹配的规则不受影响，
   但按域名匹配的规则会失效。
+- 签名校验失败（下载损坏或被篡改）不会被 `--yes` 绕过；只有显式的
+  `--allow-unsigned` 才能覆盖。
 
 安装过程中 macOS 会要求允许网络扩展（**只需一次**）：
 
@@ -146,7 +164,6 @@ curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/main/un
 - **本设置生效期间不要打开 ProxyBridge 图形界面。** GUI 和命令行控制同一个系统
   扩展，GUI 一打开就会用它自己的（空）配置接管扩展，规则全部失效。误开了就退出
   GUI，再执行一次 `launchctl bootstrap ...`。
-- 改代理端口：编辑 `~/.config/gemini-no-tun/gemini.pbprofile`，然后重启 LaunchAgent。
 - 后台进程默认 `--verbose 1`（只记录错误），日志超过 10 MB 自动清空；排查时可以临时
   用 `--verbose 2` 或 `3` 记录每条连接。
 - 只有匹配到的 Gemini 进程/Bundle 的流量被转发，没有任何全局路由。
@@ -155,5 +172,8 @@ curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/main/un
 ## 致谢
 
 - [ProxyBridge](https://github.com/InterceptSuite/ProxyBridge) — MIT，InterceptSuite 出品。
-  本项目不分发其二进制；安装器从官方发布处下载并校验签名后才安装。
+  两条分发路径，均符合协议要求：
+  - **脚本安装**不分发任何二进制：安装时实时下载当前官方 macOS 版本并验签后使用；
+  - **`.pkg` 安装包**内嵌官方签名公证的 ProxyBridge（未做修改）；内嵌版本与上游
+    SHA256 记录在包内 `THIRD_PARTY_LICENSES.txt` 和每个 Release 的说明里。
 - MIT 协议，见 [LICENSE](LICENSE)。

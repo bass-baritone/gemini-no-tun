@@ -8,12 +8,15 @@
 #   https://github.com/InterceptSuite/ProxyBridge
 set -euo pipefail
 
+[[ -n "${HOME:-}" ]] || { echo "Error: HOME must be set" >&2; exit 1; }
+
 PROXY_HOST="${PROXY_HOST:-127.0.0.1}"
 PROXY_PORT="${PROXY_PORT:-7897}"
 PROXY_TYPE="${PROXY_TYPE:-socks5}"
 ASSUME_YES="${YES:-0}"
 NO_WAIT="${NO_WAIT:-0}"
 NO_DNS="${NO_DNS:-0}"
+ALLOW_UNSIGNED=0          # --allow-unsigned: the only way past signature checks
 PROCESS_MATCH=""          # --process override; empty = auto-detect
 LOCAL_PKG=""              # --pkg value: a local file path or an https URL
 VERBOSE=1                 # CLI verbosity for the background agent (0-3)
@@ -21,8 +24,6 @@ VERBOSE=1                 # CLI verbosity for the background agent (0-3)
 LABEL="com.user.proxybridge.gemini"
 APP="/Applications/ProxyBridge.app"
 APP_BIN="$APP/Contents/MacOS/ProxyBridge"
-GEMINI_APP="/Applications/Gemini.app"
-GEMINI_PLIST="$GEMINI_APP/Contents/Info.plist"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/gemini-no-tun"
 PROFILE="$CONFIG_DIR/gemini.pbprofile"
 LOG_DIR="$HOME/Library/Logs"
@@ -35,7 +36,11 @@ PINNED_PKG_URL="https://github.com/InterceptSuite/ProxyBridge/releases/download/
 # CLI --profile support landed in 4.1.0; refuse to drive older builds.
 MIN_PB_VERSION="4.1.0"
 
-REPO_RAW_URL="https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/main"
+# Git ref used to fetch the matching uninstaller when the installer itself is
+# piped in. Defaults to main; pin it when running from a release tag, e.g.
+#   curl -fsSL .../v1.1.1/install.sh | REPO_REF=v1.1.1 bash
+REPO_REF="${REPO_REF:-main}"
+REPO_RAW_URL="https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/$REPO_REF"
 
 # Single temp area + one cleanup trap for the whole script. (Nested per-function
 # EXIT traps overwrite each other, so every temp path lives under WORK_DIR.)
@@ -76,11 +81,13 @@ Options:
   --verbose N     CLI log level 0-3 (default 1). Use 2 while debugging to log
                   every connection.
   --no-wait       Do not wait here for system-extension approval (used by the .pkg)
-  -y, --yes       Assume yes; never prompt (also: YES=1)
+  -y, --yes       Assume yes for non-security prompts (also: YES=1)
+  --allow-unsigned
+                  Override a FAILED signature check. --yes never does this.
   -h, --help      Show this help
 
-Environment variables PROXY_HOST, PROXY_PORT, PROXY_TYPE, NO_WAIT, NO_DNS, YES
-are also supported.
+Environment variables PROXY_HOST, PROXY_PORT, PROXY_TYPE, NO_WAIT, NO_DNS, YES,
+REPO_REF are also supported.
 EOF
 }
 
@@ -107,6 +114,7 @@ while [[ $# -gt 0 ]]; do
       [[ "$2" =~ ^[0-3]$ ]] || die "--verbose must be 0-3"
       VERBOSE="$2"; shift 2 ;;
     --no-wait) NO_WAIT=1; shift ;;
+    --allow-unsigned) ALLOW_UNSIGNED=1; shift ;;
     -y|--yes) ASSUME_YES=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage; exit 2 ;;
@@ -128,10 +136,17 @@ esac
 # even when a new-enough ProxyBridge.app already exists.
 if [[ -n "$LOCAL_PKG" ]]; then
   case "$LOCAL_PKG" in
-    http://*|https://*) ;;
-    *) [[ -f "$LOCAL_PKG" ]] || die "--pkg '$LOCAL_PKG' is not a file or URL" ;;
+    https://*) ;;
+    http://*) die "refusing to download over plaintext http; use an https:// URL" ;;
+    *) [[ -f "$LOCAL_PKG" ]] || die "--pkg '$LOCAL_PKG' is not a file or https URL" ;;
   esac
 fi
+
+# The rule matches process names and bundle ids. Quotes, backslashes and
+# control characters would corrupt the generated JSON profile.
+PROCESS_RE='^[A-Za-z0-9 @._*?;-]*$'
+[[ "$PROCESS_MATCH" =~ $PROCESS_RE ]] \
+  || die "invalid --process '$PROCESS_MATCH': letters, digits, space and . _ - @ * ? ; only"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
   die "this installer is for macOS only."
@@ -166,6 +181,8 @@ fi
 
 # Downloads go through the verified proxy too: the target audience runs without
 # TUN and often without terminal proxy env vars, so direct GitHub access fails.
+# Both helpers try the verified proxy first (only when PROXY_OK is literally 1)
+# and fall back to a direct connection.
 download() {  # download URL OUTPUT
   local url="$1" out="$2"
   if [[ "$PROXY_OK" == "1" ]]; then
@@ -175,18 +192,35 @@ download() {  # download URL OUTPUT
   curl -fL --retry 3 -m 600 -o "$out" "$url"
 }
 
+fetch_text() {  # fetch_text URL → stdout
+  local url="$1"
+  if [[ "$PROXY_OK" == "1" ]]; then
+    if curl -fsSL -m 60 -x "$TEST_PROXY" "$url"; then return 0; fi
+  fi
+  curl -fsSL -m 60 "$url"
+}
+
 # --- 2. Decide what should match Gemini -------------------------------------
 # Rules match the bundle identifier or the process name. Prefer the exact
 # bundle id ("com.google.GeminiMacOS"): the loose default "*Gemini*" also
 # catches unrelated apps such as MacPaw's "Gemini 2" duplicate finder.
+GEMINI_APP_PLIST() {
+  /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist" 2>/dev/null || true
+}
+GEMINI_APP_NAME() {
+  /usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$1/Contents/Info.plist" 2>/dev/null || true
+}
 resolve_match() {
+  local dir
   if [[ -n "$PROCESS_MATCH" ]]; then return; fi
-  if [[ -d "$GEMINI_APP" ]]; then
-    PROCESS_MATCH="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$GEMINI_PLIST" 2>/dev/null || true)"
-    [[ -n "$PROCESS_MATCH" ]] && return
-    PROCESS_MATCH="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$GEMINI_PLIST" 2>/dev/null || true)"
-    [[ -n "$PROCESS_MATCH" ]] && return
-  fi
+  for dir in "/Applications/Gemini.app" "$HOME/Applications/Gemini.app"; do
+    if [[ -d "$dir" ]]; then
+      PROCESS_MATCH="$(GEMINI_APP_PLIST "$dir")"
+      [[ -n "$PROCESS_MATCH" ]] && return
+      PROCESS_MATCH="$(GEMINI_APP_NAME "$dir")"
+      [[ -n "$PROCESS_MATCH" ]] && return
+    fi
+  done
   PROCESS_MATCH="*Gemini*"
 }
 resolve_match
@@ -213,12 +247,15 @@ version_ge() {  # version_ge A B  → true when A >= B (dotted numeric)
   for i in 0 1 2; do
     a[i]=${a[i]:-0}; b[i]=${b[i]:-0}
     [[ "${a[i]}" =~ ^[0-9]+$ ]] && [[ "${b[i]}" =~ ^[0-9]+$ ]] || return 1
-    (( a[i] > b[i] )) && return 0
-    (( a[i] < b[i] )) && return 1
+    # 10# forces base 10: bare (( 08 > 7 )) would abort on octal parsing.
+    (( 10#${a[i]} > 10#${b[i]} )) && return 0
+    (( 10#${a[i]} < 10#${b[i]} )) && return 1
   done
   return 0
 }
 
+# Security checks are never skipped by --yes: an unsigned or tampered package
+# only passes when --allow-unsigned is given explicitly.
 verify_pkg() {  # verify_pkg FILE — hard signal for a broken download
   local pkg="$1"
   echo "==> Verifying package signature..."
@@ -228,12 +265,17 @@ verify_pkg() {  # verify_pkg FILE — hard signal for a broken download
   fi
   echo "    The package is not signed/notarized. Official ProxyBridge builds are;"
   echo "    this one may be corrupt or tampered with."
-  confirm "Install it anyway?"
+  if [[ "$ALLOW_UNSIGNED" == "1" ]]; then
+    echo "    Continuing (--allow-unsigned)."
+    return 0
+  fi
+  echo "    Refusing to install. Pass --allow-unsigned to override."
+  return 1
 }
 
 install_app() {  # install_app PKG_FILE
   local pkg="$1" src expand="$WORK_DIR/expanded"
-  verify_pkg "$pkg" || die "package signature check rejected."
+  verify_pkg "$pkg" || die "package signature check failed."
 
   if ! pkgutil --expand-full "$pkg" "$expand" >/dev/null 2>&1; then
     echo "==> Could not extract the package; using the macOS installer (admin password required)."
@@ -250,8 +292,11 @@ install_app() {  # install_app PKG_FILE
 
   echo "==> Verifying the app's code signature..."
   if ! codesign --verify --deep --strict "$src" >/dev/null 2>&1; then
-    echo "    The bundled app failed signature verification."
-    confirm "Install it anyway?" || die "app signature check rejected."
+    if [[ "$ALLOW_UNSIGNED" == "1" ]]; then
+      echo "    Signature verification failed; continuing (--allow-unsigned)."
+    else
+      die "the app failed signature verification. Pass --allow-unsigned to override."
+    fi
   fi
 
   # An existing app installed by the official .pkg is root-owned; a plain user
@@ -264,7 +309,9 @@ install_app() {  # install_app PKG_FILE
     echo "==> Copying to /Applications needs administrator rights."
     sudo ditto "$src" "$APP"
   fi
-  xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
+  # A sudo ditto may leave quarantine attributes a plain user cannot clear.
+  xattr -dr com.apple.quarantine "$APP" 2>/dev/null \
+    || sudo xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
   echo "==> Installed $APP ($(app_version))"
 }
 
@@ -294,13 +341,12 @@ if [[ "$needs_install" == "1" ]]; then
   PKG_FILE=""
   if [[ -n "$LOCAL_PKG" ]]; then
     case "$LOCAL_PKG" in
-      http://*|https://*)
+      https://*)
         PKG_FILE="$WORK_DIR/proxybridge.pkg"
         echo "==> Downloading ProxyBridge from: $LOCAL_PKG"
         download "$LOCAL_PKG" "$PKG_FILE"
         ;;
       *)
-        [[ -f "$LOCAL_PKG" ]] || die "--pkg '$LOCAL_PKG' is not a file or URL"
         PKG_FILE="$LOCAL_PKG"
         ;;
     esac
@@ -310,7 +356,7 @@ if [[ "$needs_install" == "1" ]]; then
     # package from the first-party metadata instead.
     echo "==> Looking up the latest ProxyBridge macOS build..."
     PKG_URL=""
-    if META="$(curl -fsSL -m 30 "$DOWNLOADS_JSON" 2>/dev/null)"; then
+    if META="$(fetch_text "$DOWNLOADS_JSON" 2>/dev/null)" && [[ -n "$META" ]]; then
       MACOS_BLOCK="$(printf '%s' "$META" | tr -d '\n' \
         | sed -E 's/.*"macos"[[:space:]]*:[[:space:]]*\{([^}]*)\}.*/\1/')"
       PKG_URL="$(printf '%s' "$MACOS_BLOCK" \
@@ -449,7 +495,32 @@ echo "==> Starting ProxyBridge..."
 : > "$LOG"
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
 
-# --- 6. Wait for the system extension ---------------------------------------
+# --- 6. Keep an uninstaller next to the config -------------------------------
+# Saved before waiting for (or skipping) the extension approval, so .pkg
+# installs (--no-wait) and wait-timeout exits still leave a local uninstaller.
+UNINSTALL_SRC=""
+self="${BASH_SOURCE[0]:-$0}"
+script_dir="$(cd "$(dirname "$self")" 2>/dev/null && pwd)" || script_dir=""
+if [[ -n "$script_dir" && -f "$script_dir/uninstall.sh" ]]; then
+  UNINSTALL_SRC="$script_dir/uninstall.sh"
+elif [[ "$self" == /dev/fd/* || "$self" == /dev/stdin || ! -f "$self" ]]; then
+  # Piped install (curl | bash): fetch the matching uninstaller, locked to
+  # the same REPO_REF this installer came from.
+  UNINSTALL_SRC="$WORK_DIR/uninstall.sh"
+  if fetch_text "$REPO_RAW_URL/uninstall.sh" > "$UNINSTALL_SRC" && [[ -s "$UNINSTALL_SRC" ]]; then
+    chmod +x "$UNINSTALL_SRC"
+  else
+    UNINSTALL_SRC=""
+  fi
+fi
+if [[ -n "$UNINSTALL_SRC" ]]; then
+  cp "$UNINSTALL_SRC" "$CONFIG_DIR/uninstall.sh" && chmod +x "$CONFIG_DIR/uninstall.sh"
+  UNINSTALL_CMD="$CONFIG_DIR/uninstall.sh"
+else
+  UNINSTALL_CMD="curl -fsSL $REPO_RAW_URL/uninstall.sh | bash"
+fi
+
+# --- 7. Wait for the system extension ---------------------------------------
 if [[ "$NO_WAIT" == "1" ]]; then
   cat <<EOF
 
@@ -458,26 +529,47 @@ Installed. One manual step remains (once only):
   > enable ProxyBridge
 The agent retries in the background, so approving it later still works.
 Gemini.app will work right after that.
+
+Uninstall:
+  $UNINSTALL_CMD
 EOF
   exit 0
 fi
 
-extension_enabled() {
-  systemextensionsctl list 2>/dev/null \
-    | grep -i 'com.interceptsuite.ProxyBridge' \
-    | grep -q 'activated enabled'
+agent_running() {
+  launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null | grep -q 'state = running'
 }
 
 HINTED=0
 DEAD=0
 for _ in $(seq 1 60); do
-  if grep -q "Redirecting traffic" "$LOG" 2>/dev/null || extension_enabled; then
-    DEAD=0
+  # Success requires the routing line in THIS run's log (the log is truncated
+  # at each install) AND a live agent. The extension alone stays "enabled"
+  # from a previous install, so it proves nothing about the new agent.
+  if grep -q "Redirecting traffic" "$LOG" 2>/dev/null && agent_running; then
     break
   fi
+  if [[ "$HINTED" -eq 0 ]] && grep -q "waiting for your approval" "$LOG" 2>/dev/null; then
+    HINTED=1
+    echo
+    echo "=============================================================="
+    echo " ACTION REQUIRED (once): allow the ProxyBridge system extension"
+    echo "=============================================================="
+    echo " System Settings > General > Login Items & Extensions"
+    echo "   > Network Extensions > enable ProxyBridge"
+    echo " (or Privacy & Security > Allow InterceptSuite system software)"
+    echo
+    open "x-apple.systempreferences:com.apple.LoginItems-Settings.extension" >/dev/null 2>&1 || true
+    echo "Waiting for approval..."
+    echo
+  fi
   # Fail fast when the agent cannot even run (bad profile, missing binary...)
-  # instead of waiting out the full five minutes.
-  if launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null | grep -q 'state = running'; then
+  # instead of waiting out the full five minutes. While the log shows the
+  # approval wait, ProxyBridge is legitimately between launchd respawns: do
+  # not count that as dead.
+  if grep -q "waiting for your approval" "$LOG" 2>/dev/null; then
+    :
+  elif agent_running; then
     DEAD=0
   elif tail -5 "$LOG" 2>/dev/null | grep -q 'CLI stopped'; then
     echo
@@ -494,52 +586,16 @@ Quit the GUI (Cmd+Q) and re-run this installer."
   launchctl bootstrap gui/$(id -u) \"$PLIST\""
     fi
   fi
-  if [[ "$HINTED" -eq 0 ]] && grep -q "waiting for your approval" "$LOG" 2>/dev/null; then
-    HINTED=1
-    echo
-    echo "=============================================================="
-    echo " ACTION REQUIRED (once): allow the ProxyBridge system extension"
-    echo "=============================================================="
-    echo " System Settings > General > Login Items & Extensions"
-    echo "   > Network Extensions > enable ProxyBridge"
-    echo " (or Privacy & Security > Allow InterceptSuite system software)"
-    echo
-    open "x-apple.systempreferences:com.apple.LoginItems-Settings.extension" >/dev/null 2>&1 || true
-    echo "Waiting for approval..."
-    echo
-  fi
   sleep 5
 done
 
-if ! grep -q "Redirecting traffic" "$LOG" 2>/dev/null && ! extension_enabled; then
+if ! grep -q "Redirecting traffic" "$LOG" 2>/dev/null || ! agent_running; then
   echo
   echo "Timed out waiting for the system extension." >&2
   echo "Approve it in System Settings, then run:" >&2
   echo "  launchctl bootout gui/$(id -u)/$LABEL 2>/dev/null" >&2
   echo "  launchctl bootstrap gui/$(id -u) \"$PLIST\"" >&2
   exit 1
-fi
-
-# --- 7. Keep an uninstaller next to the config -------------------------------
-UNINSTALL_SRC=""
-self="${BASH_SOURCE[0]:-$0}"
-script_dir="$(cd "$(dirname "$self")" 2>/dev/null && pwd)" || script_dir=""
-if [[ -n "$script_dir" && -f "$script_dir/uninstall.sh" ]]; then
-  UNINSTALL_SRC="$script_dir/uninstall.sh"
-elif [[ "$self" == /dev/fd/* || "$self" == /dev/stdin || ! -f "$self" ]]; then
-  # Piped install (curl | bash): fetch the matching uninstaller.
-  UNINSTALL_SRC="$WORK_DIR/uninstall.sh"
-  if curl -fsSL -m 60 ${PROXY_OK:+-x "$TEST_PROXY"} -o "$UNINSTALL_SRC" "$REPO_RAW_URL/uninstall.sh"; then
-    chmod +x "$UNINSTALL_SRC"
-  else
-    UNINSTALL_SRC=""
-  fi
-fi
-if [[ -n "$UNINSTALL_SRC" ]]; then
-  cp "$UNINSTALL_SRC" "$CONFIG_DIR/uninstall.sh" && chmod +x "$CONFIG_DIR/uninstall.sh"
-  UNINSTALL_CMD="$CONFIG_DIR/uninstall.sh"
-else
-  UNINSTALL_CMD="curl -fsSL $REPO_RAW_URL/uninstall.sh | bash"
 fi
 
 cat <<EOF

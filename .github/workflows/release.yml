@@ -1,0 +1,76 @@
+name: release
+
+# Builds the unsigned .pkg on a v* tag, attests its build provenance and
+# publishes the GitHub release. Release notes record which official
+# ProxyBridge build is bundled and its upstream SHA256.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the .pkg
+        run: VERSION="${GITHUB_REF_NAME#v}" ./build-pkg.sh
+
+      - name: Generate checksums
+        run: |
+          cd dist
+          shasum -a 256 gemini-no-tun-*.pkg > SHA256SUMS.txt
+          shasum -a 256 -c SHA256SUMS.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/gemini-no-tun-*.pkg
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "## gemini-no-tun ${GITHUB_REF_NAME}"
+            echo
+            echo "Double-click installer: routes **only** the Gemini desktop app"
+            echo "through your local proxy, without TUN mode. 只代理 Gemini 桌面版，"
+            echo "不需要开启 TUN。"
+            echo
+            echo "### Supply-chain info / 供应链信息"
+            echo
+            echo "The bundled ProxyBridge package is the official, Apple-notarized"
+            echo "build, unmodified. Verify before installing / 内嵌的 ProxyBridge 为"
+            echo "官方签名公证版本，未做任何修改，可按下方校验值核对："
+            echo
+            echo '```'
+            cat dist/PROXYBRIDGE_INFO.txt
+            echo '```'
+            echo
+            echo "### After install / 安装后"
+            echo
+            echo "One manual step (once): System Settings → General → Login Items &"
+            echo "Extensions → Network Extensions → enable **ProxyBridge**."
+            echo "系统设置 → 通用 → 登录项与扩展 → 网络扩展 → 打开 ProxyBridge（只需一次）。"
+            echo
+            echo "### Gatekeeper"
+            echo
+            echo "The .pkg is unsigned (an Apple Developer ID costs USD 99/year). On"
+            echo "macOS 15+: double-click → **Done**, then System Settings → Privacy &"
+            echo "Security → **Open Anyway**. Or clear the quarantine flag first:"
+            echo "\`xattr -d com.apple.quarantine gemini-no-tun-${GITHUB_REF_NAME#v}.pkg\`"
+            echo
+            echo "### Uninstall / 卸载"
+            echo
+            echo "\`~/.config/gemini-no-tun/uninstall.sh\` (installed with the package)"
+          } > release-notes.md
+          gh release create "$GITHUB_REF_NAME" \
+            dist/gemini-no-tun-*.pkg \
+            dist/SHA256SUMS.txt \
+            --title "gemini-no-tun ${GITHUB_REF_NAME}" \
+            --notes-file release-notes.md

@@ -1,5 +1,12 @@
 name: shellcheck
 
+# Why this workflow also runs the uninstaller: shellcheck deliberately skips
+# "referenced but not assigned" (SC2154) for ALL-CAPS variable names, because
+# they may legitimately come from the environment. A bug like an unset $PROFILE
+# therefore passes static analysis and only explodes at runtime via `set -u`.
+# Executing the scripts against a throwaway $HOME turns that class of bug into
+# a CI failure. (This exact bug shipped once: uninstall.sh 1.1.0 referenced an
+# undefined $PROFILE and every uninstall aborted mid-way.)
 on: [push, pull_request]
 
 jobs:
@@ -7,4 +14,46 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: shellcheck -x install.sh uninstall.sh build-pkg.sh
+
+      - name: Install shellcheck
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+
+      - name: shellcheck (all scripts, warnings block)
+        run: |
+          SCRIPTS="$(git ls-files '*.sh' '*.bash' | sort)"
+          echo "Checking: $SCRIPTS"
+          shellcheck -x -S warning $SCRIPTS
+
+      - name: bash -n (syntax check)
+        run: |
+          for f in $(git ls-files '*.sh' '*.bash'); do
+            echo "bash -n $f"
+            bash -n "$f"
+          done
+
+      - name: Uninstaller smoke test (throwaway HOME)
+        run: |
+          set -e
+          export HOME="$(mktemp -d)"
+          mkdir -p "$HOME/.config/gemini-no-tun" "$HOME/Library/Logs" "$HOME/Library/LaunchAgents"
+          echo '{}' > "$HOME/.config/gemini-no-tun/gemini.pbprofile"
+          echo log > "$HOME/Library/Logs/gemini-no-tun.log"
+          echo plist > "$HOME/Library/LaunchAgents/com.user.proxybridge.gemini.plist"
+          bash ./uninstall.sh --help
+          if bash ./uninstall.sh --bad-flag >/dev/null 2>&1; then
+            echo "--bad-flag must exit 2"; exit 1
+          fi
+          bash ./uninstall.sh
+          test ! -e "$HOME/.config/gemini-no-tun"
+          test ! -e "$HOME/Library/Logs/gemini-no-tun.log"
+          test ! -e "$HOME/Library/LaunchAgents/com.user.proxybridge.gemini.plist"
+
+      - name: Installer argument validation (rejects before touching the system)
+        run: |
+          set -e
+          bash ./install.sh --help
+          if bash ./install.sh --port 70000 >/dev/null 2>&1; then echo "bad --port must fail"; exit 1; fi
+          if bash ./install.sh --port abc >/dev/null 2>&1; then echo "bad --port must fail"; exit 1; fi
+          if bash ./install.sh --pkg http://example.com/a.pkg >/dev/null 2>&1; then echo "http:// --pkg must fail"; exit 1; fi
+          if bash ./install.sh --process 'a"b' >/dev/null 2>&1; then echo "bad --process must fail"; exit 1; fi
+          if bash ./install.sh --pkg /does/not/exist.pkg >/dev/null 2>&1; then echo "missing --pkg must fail"; exit 1; fi

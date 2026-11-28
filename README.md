@@ -1,5 +1,9 @@
 # gemini-no-tun
 
+[![shellcheck](https://github.com/bass-baritone/gemini-no-tun/actions/workflows/shellcheck.yml/badge.svg)](https://github.com/bass-baritone/gemini-no-tun/actions/workflows/shellcheck.yml)
+[![Latest release](https://img.shields.io/github/v/release/bass-baritone/gemini-no-tun)](https://github.com/bass-baritone/gemini-no-tun/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 [English](README.md) | [中文](README_ZH.md)
 
 Route **only** the Gemini desktop app (`/Applications/Gemini.app`) through your local
@@ -42,7 +46,8 @@ processes you list to a proxy — no TUN interface, no default-route hijacking.
 - Admin rights once, to approve the system extension
 
 Common client ports: Clash Verge Rev **7897**, ClashX / mihomo **7890**,
-Surge **6152/6153**, V2RayN **10808**. The `.pkg` installer probes these for you.
+Surge **6152 (HTTP) / 6153 (SOCKS5)**, V2RayN **10808**. The `.pkg` installer probes
+these for you with a real proxy handshake (not just an open TCP port).
 
 ## Install (recommended for non-technical users)
 
@@ -50,15 +55,24 @@ Download the `.pkg` from the
 [Releases page](https://github.com/bass-baritone/gemini-no-tun/releases), double-click it
 and follow the installer. The package:
 
-- bundles ProxyBridge.app, so nothing else needs downloading,
-- detects your local proxy port automatically (7897 / 7890 / 1080 / 8080 …),
+- bundles the **official, Apple-notarized ProxyBridge build** (unmodified; version and
+  upstream SHA256 are listed in every release's notes), so nothing else needs
+  downloading,
+- detects your local proxy port automatically (7897 / 7890 / 6152 / 6153 / 1080 …),
 - installs the rule and the login agent,
 - opens System Settings and reminds you to allow the network extension once.
 
-The `.pkg` is **unsigned** (an Apple Developer ID certificate costs $99/year).
-On a Mac downloaded from GitHub, right-click the `.pkg` → **Open** → **Open** to bypass
-Gatekeeper. After that the installer runs normally. Once you have a Developer ID you
-can run `codesign`/`notarize` on the pkg and skip this step.
+The `.pkg` is **unsigned** (an Apple Developer ID certificate costs $99/year). On
+macOS 15 (Sequoia) the old right-click → Open bypass is gone:
+
+1. Double-click the `.pkg` and click **Done** when macOS refuses to open it.
+2. Open **System Settings → Privacy & Security** and click **Open Anyway** near the
+   bottom, then **Open**.
+
+Terminal alternative: `xattr -d com.apple.quarantine gemini-no-tun-<version>.pkg`,
+then double-click as usual. If you own a Developer ID, sign the package with
+`productsign` and submit it via `xcrun notarytool` + `xcrun stapler staple` to remove
+this step entirely.
 
 ### Script install
 
@@ -68,10 +82,11 @@ One command (downloads and installs the latest official ProxyBridge build):
 curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/main/install.sh | bash
 ```
 
-Security-minded users can pin the version instead of tracking `main`:
+Security-minded users can pin the version instead of tracking `main`; set `REPO_REF`
+so the fallback uninstaller fetch matches the same ref:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/v1.1.0/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/v1.1.1/install.sh | REPO_REF=v1.1.1 bash
 ```
 
 Or clone it to pass options:
@@ -86,7 +101,7 @@ cd gemini-no-tun
 ./install.sh --no-dns             # something else on this Mac owns the DNS proxy
 ./install.sh --process 'com.google.GeminiMacOS'  # override the match rule
 ./install.sh --verbose 2          # log every connection (debugging)
-./install.sh --yes                # never prompt
+./install.sh --yes                # never prompt for non-security questions
 ```
 
 Environment variables work with the one-liner too, e.g.
@@ -94,6 +109,9 @@ Environment variables work with the one-liner too, e.g.
 
 Notes:
 
+- **Re-running the installer is the way to change settings.** Pass the new
+  `--port` / `--type` / `--host` and it overwrites the profile and restarts the
+  agent in place — no manual JSON editing, no reboot.
 - If the proxy is unreachable and no terminal is attached (plain `curl | bash`),
   the installer **aborts**. Add `--yes` to continue anyway; interactive runs
   prompt through `/dev/tty`.
@@ -102,6 +120,8 @@ Notes:
 - DNS proxying conflicts with anything else that owns the macOS DNS proxy
   (Surge enhanced mode, Proxifier, corporate VPNs). `--no-dns` disables it;
   per-process rules still work without DNS, but hostname-based rules would not.
+- Signature failures (a corrupt or tampered download) are never bypassed by
+  `--yes`; only the explicit `--allow-unsigned` flag overrides them.
 
 During install macOS asks you to allow the network extension **once**:
 
@@ -157,8 +177,6 @@ curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/main/un
   share the same system extension; the GUI takes it over with its own (empty) profile
   and your rules stop applying. If that happens, quit the GUI and re-run
   `launchctl bootstrap ...`.
-- Changing your proxy port: edit `~/.config/gemini-no-tun/gemini.pbprofile`, then
-  restart the LaunchAgent.
 - The agent runs ProxyBridge at verbosity 1 (errors only). The runner truncates the
   log automatically once it exceeds 10 MB; temporarily raising the level to 2 or 3
   shows every connection.
@@ -169,6 +187,10 @@ curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/main/un
 ## Credits
 
 - [ProxyBridge](https://github.com/InterceptSuite/ProxyBridge) — MIT, by InterceptSuite.
-  This project does not redistribute its binaries; the installer downloads them from
-  the official releases and verifies their signatures before installing.
+  Two distribution paths, both compliant:
+  - **Script install** redistributes nothing: the installer downloads the current
+    official macOS build at install time and verifies its signature before use.
+  - **The `.pkg` release** embeds the official, Apple-notarized ProxyBridge package,
+    unmodified; the bundled version and its upstream SHA256 are recorded in
+    `THIRD_PARTY_LICENSES.txt` inside the package and in every release's notes.
 - MIT License, see [LICENSE](LICENSE).

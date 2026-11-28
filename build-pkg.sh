@@ -9,7 +9,7 @@
 set -euo pipefail
 export COPYFILE_DISABLE=1   # avoid ._ AppleDouble files in the payload
 
-VERSION="${VERSION:-1.1.0}"
+VERSION="${VERSION:-1.1.1}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${OUT:-$HERE/dist/gemini-no-tun-$VERSION.pkg}"
 DOWNLOADS_JSON="https://download.interceptsuite.com/proxybridge.json"
@@ -31,17 +31,36 @@ if META="$(curl -fsSL -m 30 "$DOWNLOADS_JSON" 2>/dev/null)"; then
 fi
 case "$PKG_URL" in https://*.pkg) ;; *) PKG_URL="$PINNED_PKG" ;; esac
 PKG_NAME="$(basename "$PKG_URL")"
+# The bundled upstream version, for release notes and THIRD_PARTY_LICENSES.txt.
+PB_VERSION="$(printf '%s' "$PKG_URL" | sed -E 's/.*ProxyBridge-v([0-9.]+)-.*/\1/')"
+case "$PB_VERSION" in
+  *[0-9].[0-9]*) ;;
+  *) PB_VERSION="unknown" ;;
+esac
 
 echo "==> Downloading $PKG_NAME"
 curl -fL --retry 3 "$PKG_URL" -o "$ROOT$BASE/$PKG_NAME"
+PB_SHA256="$(shasum -a 256 "$ROOT$BASE/$PKG_NAME" | awk '{print $1}')"
+
+# Machine-readable provenance for the release notes / SHA256SUMS workflow.
+cat > "$(dirname "$OUT")/PROXYBRIDGE_INFO.txt" <<EOF
+bundled_proxybridge_version: $PB_VERSION
+upstream_package_url: $PKG_URL
+upstream_package_sha256: $PB_SHA256
+gemini_no_tun_version: $VERSION
+EOF
 
 echo "==> Copying project files"
 cp "$HERE/install.sh" "$HERE/uninstall.sh" "$HERE/README.md" "$HERE/LICENSE" "$ROOT$BASE/"
 find "$ROOT" -name '._*' -delete 2>/dev/null || true
 find "$ROOT" -exec xattr -c {} + 2>/dev/null || true
 
-cat > "$ROOT$BASE/THIRD_PARTY_LICENSES.txt" <<'EOF'
-This installer bundles ProxyBridge by InterceptSuite.
+cat > "$ROOT$BASE/THIRD_PARTY_LICENSES.txt" <<EOF
+This installer bundles ProxyBridge $PB_VERSION by InterceptSuite.
+The bundled macOS package is the official, Apple-notarized build, unmodified:
+
+  $PKG_URL
+  SHA256: $PB_SHA256
 
 Source:  https://github.com/InterceptSuite/ProxyBridge
 License: MIT
@@ -80,7 +99,7 @@ gemini-no-tun $VERSION
 然后打开 Gemini.app 即可正常使用。
 
 说明：
-  - 安装脚本会自动探测本机代理端口（7897 / 7890 / 1080 等）。
+  - 安装脚本会自动探测本机代理端口（7897 / 7890 / 6152 / 6153 / 1080 等）。
   - 如果探测不到，默认使用 socks5://127.0.0.1:7897。
   - 请在安装前先启动你的代理软件（Clash / Surge / mihomo 等）。
   - 不要打开 ProxyBridge 的图形界面，否则命令行规则会失效。
@@ -112,10 +131,13 @@ fi
 UID_NUM=\$(id -u "\$CONSOLE_USER")
 echo "Installing for user: \$CONSOLE_USER (\$UID_NUM)"
 
-# Detect a running proxy on common ports.
+# Detect a running proxy on common ports. A bare open TCP port is not enough:
+# each candidate must pass a real proxy handshake (SOCKS5 or HTTP CONNECT), so
+# unrelated services (say, a dev server on 8080) are skipped. Surge's 6152 is
+# HTTP and 6153 is SOCKS5; the handshake decides the reported type.
 PORT=""
 TYPE=""
-for p in 7897 7890 7891 1080 1087 8080 8888 2080 10808 10809; do
+for p in 7897 7890 7891 6152 6153 1080 1087 8080 8888 2080 10808 10809; do
   lsof -nP -iTCP:\$p -sTCP:LISTEN >/dev/null 2>&1 || continue
   for scheme in socks5h http; do
     if curl -fsS -m 5 -x "\$scheme://127.0.0.1:\$p" -o /dev/null https://www.google.com/ 2>/dev/null; then
@@ -155,6 +177,7 @@ else
 fi
 EOF
 chmod +x "$SCRIPTS/postinstall"
+bash -n "$SCRIPTS/postinstall"   # fail the build on a syntax error here, not on the user's Mac
 
 # --- build ------------------------------------------------------------------
 echo "==> Building component package"
