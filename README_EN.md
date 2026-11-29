@@ -2,7 +2,11 @@
 
 [简体中文](./README.md) | English
 
-<img src="./docs/icon.png" alt="gemini-no-tun icon" width="96" height="96" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/icon-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="./docs/icon-light.png">
+  <img alt="Gemini No TUN" src="./docs/icon-light.png" width="80" height="80">
+</picture>
 
 # Gemini No TUN
 

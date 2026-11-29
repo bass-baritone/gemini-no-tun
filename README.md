@@ -2,7 +2,11 @@
 
 简体中文 · [English](./README_EN.md)
 
-<img src="./docs/icon.png" alt="gemini-no-tun icon" width="96" height="96" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/icon-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="./docs/icon-light.png">
+  <img alt="Gemini No TUN" src="./docs/icon-light.png" width="80" height="80">
+</picture>
 
 # Gemini No TUN
 
@@ -15,7 +19,11 @@
 
 [下载安装包](#安装方式一直接下载-pkg-安装包推荐非技术用户) · [一键脚本](#安装方式二命令行脚本进阶用户) · [常见代理端口](#使用前提与常见代理端口速查表) · [常见问题](#常见问题faq) · [卸载方法](#验证生效日常管理与彻底卸载) · [English](./README_EN.md)
 
-![gemini-no-tun 预览](./docs/preview.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/preview-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="./docs/preview-light.png">
+  <img alt="Gemini No TUN 流量分流架构图" src="./docs/preview-light.png" width="100%">
+</picture>
 
 </div>
 
