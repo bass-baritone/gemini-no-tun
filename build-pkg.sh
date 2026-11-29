@@ -9,7 +9,7 @@
 set -euo pipefail
 export COPYFILE_DISABLE=1   # avoid ._ AppleDouble files in the payload
 
-VERSION="${VERSION:-1.2.0}"
+VERSION="${VERSION:-1.3.0}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${OUT:-$HERE/dist/gemini-no-tun-$VERSION.pkg}"
 DOWNLOADS_JSON="https://download.interceptsuite.com/proxybridge.json"
@@ -51,7 +51,7 @@ gemini_no_tun_version: $VERSION
 EOF
 
 echo "==> Copying project files"
-cp "$HERE/install.sh" "$HERE/uninstall.sh" "$HERE/README.md" "$HERE/LICENSE" "$ROOT$BASE/"
+cp "$HERE/install.sh" "$HERE/uninstall.sh" "$HERE/README.md" "$HERE/README_EN.md" "$HERE/LICENSE" "$ROOT$BASE/"
 find "$ROOT" -name '._*' -delete 2>/dev/null || true
 find "$ROOT" -exec xattr -c {} + 2>/dev/null || true
 
@@ -102,6 +102,10 @@ Gemini No TUN $VERSION
   - 安装脚本会自动探测本机代理端口（7897 / 7890 / 6152 / 6153 / 1080 等）。
   - 如果探测不到，默认使用 socks5://127.0.0.1:7897。
   - 请在安装前先启动你的代理软件（Clash / Surge / mihomo 等）。
+  - 默认关闭 ProxyBridge 的 DNS 代理，避免每次开机弹出「想要添加网络配置」。
+    需要按域名分流时可运行 install.sh --dns 打开。
+  - 香港节点不被 Gemini 支持；如果 Clash 里「国外流量」切到香港导致 Gemini
+    断开，给 Gemini 加一条按进程分流的规则：PROCESS-NAME,Gemini,🤖AI服务
   - 不要打开 ProxyBridge 的图形界面，否则命令行规则会失效。
   - 卸载：运行 $BASE/uninstall.sh
 

@@ -89,7 +89,7 @@ Security-minded users can pin the release tag and set `REPO_REF` so the matching
 uninstaller is fetched from the same ref:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/v1.2.0/install.sh | REPO_REF=v1.2.0 bash
+curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/v1.3.0/install.sh | REPO_REF=v1.3.0 bash
 ```
 
 Or clone it to pass options:
@@ -156,10 +156,28 @@ launchctl bootout gui/$(id -u)/com.user.proxybridge.gemini 2>/dev/null
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.user.proxybridge.gemini.plist
 ```
 
-**Surge enhanced mode / Proxifier / a corporate VPN conflicts with the DNS proxy?**
-macOS allows only one DNS proxy provider at a time. Re-run the installer with
-`--no-dns` to disable ProxyBridge's DNS proxy; per-process rules keep working,
-hostname-based rules would not.
+**Every login shows "ProxyBridge wants to add network configuration", several times?**
+Older builds enabled the DNS proxy by default; when the DNS configuration could not
+be created at login, macOS asked again on every retry. The DNS proxy is now **off by
+default** (`dnsEnabled: false`), so the prompt is gone. Use `--dns` only when you need
+hostname-based rules. Re-run the installer once to upgrade an existing setup.
+
+**Gemini stops working after I switch the proxy group to Hong Kong, even though the
+"AI services" group points at the US?**
+Some Gemini connections carry only an IP address, no hostname (especially when the
+DNS proxy is off). Your proxy client cannot match `DOMAIN-SUFFIX,googleapis.com` and
+falls through to the final `MATCH -> other traffic -> foreign traffic` group. If that
+group is on Hong Kong, those connections break. Two fixes:
+
+1. **Recommended: match by process.** Add
+   `- PROCESS-NAME,Gemini,🤖AI服务` to the prepended rules in Clash Verge / Clash Neo so
+   the whole Gemini process (including IP-only flows) always uses the AI group.
+2. Or install with `--dns` so ProxyBridge hands hostnames to the proxy and domain rules
+   match; this competes with Surge/Proxifier for the single DNS proxy slot and may
+   bring the permission prompt back.
+
+Note that **Hong Kong exits are not supported by Gemini at all** (Google does not offer
+Gemini in Hong Kong), so an HK node fails even when the rule matches the AI group.
 
 **How is UDP / QUIC handled with an HTTP proxy?**
 HTTP proxies cannot forward UDP. With `--type http` the rule is TCP-only and Gemini

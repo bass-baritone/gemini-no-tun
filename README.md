@@ -80,7 +80,7 @@ curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/main/in
 注重安全可锁定版本 Tag，并用 `REPO_REF` 让配套卸载脚本也锁定同一版本：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/v1.2.0/install.sh | REPO_REF=v1.2.0 bash
+curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/v1.3.0/install.sh | REPO_REF=v1.3.0 bash
 ```
 
 克隆后可传参数：
@@ -92,7 +92,7 @@ cd gemini-no-tun
 ./install.sh --port 7890          # 换端口
 ./install.sh --type http --port 8080
 ./install.sh --pkg ~/Downloads/ProxyBridge.pkg   # 离线 / 固定版本
-./install.sh --no-dns             # 其他软件占用了 DNS 代理时用
+./install.sh --dns                # 打开 DNS 代理（默认关闭，见下方 FAQ）
 ./install.sh --process 'com.google.GeminiMacOS'  # 手动指定匹配规则
 ./install.sh --verbose 2          # 记录每条连接（排查用，级别 1-3）
 ./install.sh --yes                # 非安全类确认全部自动通过
@@ -141,8 +141,17 @@ launchctl bootout gui/$(id -u)/com.user.proxybridge.gemini 2>/dev/null
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.user.proxybridge.gemini.plist
 ```
 
-**同时开着 Surge 增强模式 / Proxifier / 公司 VPN，报 DNS 权限错误？**
-macOS 全局只允许一个 DNS 代理提供者，会冲突。重跑安装脚本加 `--no-dns` 关掉 ProxyBridge 的 DNS 代理即可；按进程匹配的规则不受影响，只是按域名匹配的规则会失效。
+**每次开机都弹「ProxyBridge 想要添加网络配置」，连续弹好几次？**
+旧版默认开启 DNS 代理，登录时 DNS 配置创建失败会反复请求授权。现在**默认关闭 DNS**（`dnsEnabled: false`），不会再弹；只有需要按域名匹配时才用 `--dns` 打开。已经装过旧版的，重跑一次安装脚本即可覆盖更新。
+
+**切成香港节点后 Gemini 连不上，但「AI 服务」组明明选的是美国？**
+Gemini 桌面端有一部分连接是**纯 IP、不带域名**的（DNS 代理没生效时尤其明显）。代理软件匹配不到 `DOMAIN-SUFFIX,googleapis.com` 这类规则，就落到最后的 `MATCH → ⚓️其他流量 → 🔰国外流量`；这时你把「国外流量」切到香港，这部分就走香港，Gemini 必然失败。两种修法：
+
+1. **推荐：按进程分流。** 在 Clash Verge / Clash Neo 的「规则 → 前置规则」里加一条
+   `- PROCESS-NAME,Gemini,🤖AI服务`，让整个 Gemini 进程（包括纯 IP 连接）固定走 AI 组，和「国外流量」选什么节点无关。
+2. 或者安装时加 `--dns` 打开 DNS 代理，让 ProxyBridge 把域名交给代理，域名规则才能命中；但它会与 Surge/Proxifier 等抢占 DNS 代理，也可能重新出现授权弹窗。
+
+另外，**香港出口本身不被 Gemini 支持**（Google 不在香港提供 Gemini），即使规则命中 AI 组，选香港节点也会报 `User location is not supported`。
 
 **用 HTTP 代理时 UDP / QUIC 怎么办？**
 HTTP 代理无法转发 UDP。`--type http` 时规则自动只匹配 TCP，Gemini 会回退到 TCP（QUIC/HTTP3 不可用），正常使用不受影响；需要 UDP 转发请换 SOCKS5 端口。

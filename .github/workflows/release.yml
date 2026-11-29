@@ -41,6 +41,12 @@ jobs:
             echo
             echo "无需 TUN 模式，仅让 macOS 版 Gemini 桌面端走本地代理。"
             echo
+            echo "### ${GITHUB_REF_NAME#v} 更新"
+            echo
+            echo "- **默认关闭 DNS 代理**，解决每次开机反复弹「ProxyBridge 想要添加网络配置」的问题；需要按域名分流时用 \`--dns\` 打开。"
+            echo "- 启动前等待默认路由就绪，降低登录时启动失败和重复重试。"
+            echo "- 文档补充香港节点与纯 IP 连接的分流说明：在 Clash 前置规则加 \`PROCESS-NAME,Gemini,🤖AI服务\`。"
+            echo
             echo "### macOS 15 (Sequoia) 首次打开（两步，只需一次）"
             echo
             echo "1. 双击 \`.pkg\`，macOS 拦截时点 **「完成」**；"

@@ -15,7 +15,7 @@ PROXY_PORT="${PROXY_PORT:-7897}"
 PROXY_TYPE="${PROXY_TYPE:-socks5}"
 ASSUME_YES="${YES:-0}"
 NO_WAIT="${NO_WAIT:-0}"
-NO_DNS="${NO_DNS:-0}"
+NO_DNS="${NO_DNS:-1}"   # 1 = DNS proxy off (default)
 ALLOW_UNSIGNED=0          # --allow-unsigned: the only way past signature checks
 PROCESS_MATCH=""          # --process override; empty = auto-detect
 LOCAL_PKG=""              # --pkg value: a local file path or an https URL
@@ -76,8 +76,11 @@ Options:
                   (default: download the latest official macOS build)
   --process NAME  Override the rule's process/bundle match
                   (default: exact Gemini match, or *Gemini* if Gemini.app is absent)
-  --no-dns        Disable ProxyBridge's DNS proxy (use if you run Surge/Proxifier
-                  enhanced mode, a VPN, or anything else that owns the DNS proxy)
+  --no-dns        Keep ProxyBridge's DNS proxy off (the default). This is what
+                  avoids the repeated "wants to add network configuration" prompt.
+  --dns           Enable ProxyBridge's DNS proxy. Only needed when your proxy
+                  client must match host-name rules; it competes for macOS's
+                  single DNS-proxy slot (Surge enhanced mode, Proxifier, VPNs).
   --verbose N     CLI log level 1-3 (default 1). Use 2 while debugging to log
                   every connection. Level 0 is silent and not allowed: the
                   installer watches the log for progress.
@@ -110,6 +113,7 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 ]] || die "--process requires a value"
       PROCESS_MATCH="$2"; shift 2 ;;
     --no-dns) NO_DNS=1; shift ;;
+    --dns) NO_DNS=0; shift ;;
     --verbose)
       [[ $# -ge 2 ]] || die "--verbose requires a value"
       [[ "$2" =~ ^[1-3]$ ]] || die "--verbose must be 1-3 (0 is silent and would stall the installer)"
@@ -381,6 +385,8 @@ fi
 echo "==> Writing profile: $PROFILE"
 mkdir -p "$CONFIG_DIR" "$LOG_DIR"
 DNS_FLAG="true"; [[ "$NO_DNS" == "1" ]] && DNS_FLAG="false"
+# sendDomain needs the DNS map to resolve an IP back to a host name.
+SEND_DOMAIN="true"; [[ "$NO_DNS" == "1" ]] && SEND_DOMAIN="false"
 cat > "$PROFILE" <<EOF
 {
   "name": "Gemini",
@@ -395,7 +401,7 @@ cat > "$PROFILE" <<EOF
       "type": "$PROXY_TYPE",
       "host": "$PROXY_HOST",
       "port": $PROXY_PORT,
-      "sendDomain": true
+      "sendDomain": $SEND_DOMAIN
     }
   ],
   "proxyRules": [
@@ -441,6 +447,13 @@ if [ -f "\$LOG" ] && [ "\$(stat -f%z "\$LOG" 2>/dev/null || echo 0)" -gt $LOG_MA
   : > "\$LOG"
 fi
 
+# Login can start us before the network is ready; wait for a default route.
+i=0
+while [ \$i -lt 30 ]; do
+  route -n get default >/dev/null 2>&1 && break
+  i=\$((i+1)); sleep 2
+done
+
 if grep -q 'waiting for your approval' "\$LOG" 2>/dev/null && [ ! -f "\$HINT" ]; then
   touch "\$HINT"
   open 'x-apple.systempreferences:com.apple.LoginItems-Settings.extension' >/dev/null 2>&1 || true
@@ -471,6 +484,8 @@ cat > "$PLIST" <<EOF
     <key>SuccessfulExit</key>
     <false/>
   </dict>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
   <key>StandardOutPath</key>
   <string>$LOG</string>
   <key>StandardErrorPath</key>
