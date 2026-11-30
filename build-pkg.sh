@@ -9,7 +9,7 @@
 set -euo pipefail
 export COPYFILE_DISABLE=1   # avoid ._ AppleDouble files in the payload
 
-VERSION="${VERSION:-1.3.0}"
+VERSION="${VERSION:-1.3.1}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${OUT:-$HERE/dist/gemini-no-tun-$VERSION.pkg}"
 DOWNLOADS_JSON="https://download.interceptsuite.com/proxybridge.json"

@@ -80,7 +80,7 @@ curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/main/in
 注重安全可锁定版本 Tag，并用 `REPO_REF` 让配套卸载脚本也锁定同一版本：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/v1.3.0/install.sh | REPO_REF=v1.3.0 bash
+curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/v1.3.1/install.sh | REPO_REF=v1.3.1 bash
 ```
 
 克隆后可传参数：
@@ -142,7 +142,11 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.user.proxybridge.gem
 ```
 
 **每次开机都弹「ProxyBridge 想要添加网络配置」，连续弹好几次？**
-旧版默认开启 DNS 代理，登录时 DNS 配置创建失败会反复请求授权。现在**默认关闭 DNS**（`dnsEnabled: false`），不会再弹；只有需要按域名匹配时才用 `--dns` 打开。已经装过旧版的，重跑一次安装脚本即可覆盖更新。
+这是登录时网络还没就绪、隧道启动失败引起的：ProxyBridge 失败后会删掉已保存的网络配置再重建一份，macOS 每重建一次就问一次。1.3.1 起后台服务会**先等到网络真正可用、系统扩展已启用**再启动隧道，正常开机不会再弹。另外 DNS 代理也已改为**默认关闭**（`dnsEnabled: false`），需要按域名匹配时才用 `--dns` 打开。已经装过旧版的，重跑一次安装脚本覆盖更新即可。
+
+**登录时提示「GeminiNoTun 可在后台运行」/「run.sh 可在后台运行」？**
+这是 macOS 15 对登录项的后台活动提示，不是错误。点「允许」即可；也可以在
+**系统设置 → 通用 → 登录项与扩展 → 允许在后台** 里管理。只在安装或脚本更新后出现一次。
 
 **切成香港节点后 Gemini 连不上，但「AI 服务」组明明选的是美国？**
 Gemini 桌面端有一部分连接是**纯 IP、不带域名**的（DNS 代理没生效时尤其明显）。代理软件匹配不到 `DOMAIN-SUFFIX,googleapis.com` 这类规则，就落到最后的 `MATCH → ⚓️其他流量 → 🔰国外流量`；这时你把「国外流量」切到香港，这部分就走香港，Gemini 必然失败。两种修法：

@@ -89,7 +89,7 @@ Security-minded users can pin the release tag and set `REPO_REF` so the matching
 uninstaller is fetched from the same ref:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/v1.3.0/install.sh | REPO_REF=v1.3.0 bash
+curl -fsSL https://raw.githubusercontent.com/bass-baritone/gemini-no-tun/v1.3.1/install.sh | REPO_REF=v1.3.1 bash
 ```
 
 Or clone it to pass options:
@@ -157,10 +157,18 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.user.proxybridge.gem
 ```
 
 **Every login shows "ProxyBridge wants to add network configuration", several times?**
-Older builds enabled the DNS proxy by default; when the DNS configuration could not
-be created at login, macOS asked again on every retry. The DNS proxy is now **off by
-default** (`dnsEnabled: false`), so the prompt is gone. Use `--dns` only when you need
-hostname-based rules. Re-run the installer once to upgrade an existing setup.
+The tunnel was starting before the network was usable. When that start fails,
+ProxyBridge deletes its saved network configuration and creates a new one, and macOS
+asks for permission every time it is recreated. Since 1.3.1 the background service
+waits until the network actually works and the system extension is enabled before it
+starts the tunnel, so a normal boot no longer prompts. The DNS proxy is also **off by
+default** (`dnsEnabled: false`) now; use `--dns` only for hostname-based rules. Re-run
+the installer once to upgrade an existing setup.
+
+**macOS says "GeminiNoTun can run in the background" at login?**
+That is the macOS 15 background-item notice for the login item, not an error. Click
+Allow, or manage it in System Settings > General > Login Items & Extensions > Allow in
+the Background. It appears once, after an install or when the helper script changes.
 
 **Gemini stops working after I switch the proxy group to Hong Kong, even though the
 "AI services" group points at the US?**

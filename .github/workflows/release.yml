@@ -43,8 +43,8 @@ jobs:
             echo
             echo "### ${GITHUB_REF_NAME#v} 更新"
             echo
-            echo "- **默认关闭 DNS 代理**，解决每次开机反复弹「ProxyBridge 想要添加网络配置」的问题；需要按域名分流时用 \`--dns\` 打开。"
-            echo "- 启动前等待默认路由就绪，降低登录时启动失败和重复重试。"
+            echo "- **开机不再反复弹「ProxyBridge 想要添加网络配置」**：后台服务会先等网络真正可用、系统扩展已启用，再启动隧道；此前登录时抢跑失败会让 ProxyBridge 删掉并重建网络配置，每重建一次就弹一次。"
+            echo "- **默认关闭 DNS 代理**（\`--dns\` 可打开），进一步避免授权弹窗，也不与其他代理软件抢 DNS。"
             echo "- 文档补充香港节点与纯 IP 连接的分流说明：在 Clash 前置规则加 \`PROCESS-NAME,Gemini,🤖AI服务\`。"
             echo
             echo "### macOS 15 (Sequoia) 首次打开（两步，只需一次）"

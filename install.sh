@@ -424,10 +424,13 @@ EOF
 # the extension is not approved yet, ProxyBridge exits non-zero and launchd
 # respawns the runner (throttled to one start per 10s) until approval happens —
 # approving minutes or days later still works without a reinstall.
-RUNNER="$CONFIG_DIR/run.sh"
+RUNNER="$CONFIG_DIR/GeminiNoTun"
 echo "==> Writing runner: $RUNNER"
 mkdir -p "$HOME/Library/LaunchAgents"
-cat > "$RUNNER" <<EOF
+# Write to a temporary file first: macOS 15 shows a "can run in the background"
+# notification whenever a login item's contents change, so an identical reinstall
+# must not touch the file.
+cat > "$RUNNER.new" <<EOF
 #!/bin/sh
 # Managed by gemini-no-tun. Do not edit; reinstall to change it.
 BIN="$APP_BIN"
@@ -447,12 +450,49 @@ if [ -f "\$LOG" ] && [ "\$(stat -f%z "\$LOG" 2>/dev/null || echo 0)" -gt $LOG_MA
   : > "\$LOG"
 fi
 
-# Login can start us before the network is ready; wait for a default route.
+# Login starts us long before the network can carry traffic. A tunnel started
+# too early fails with "the device is not connected to the network", and
+# ProxyBridge then throws its saved configuration away and creates a new one -
+# which is exactly what makes macOS show "ProxyBridge wants to add proxy
+# configuration" on every boot. So wait until traffic really flows.
+network_ready() {
+  route -n get default >/dev/null 2>&1 || return 1
+  # Reachability on an address that is routed everywhere (no packet is sent):
+  # catches Wi-Fi that is associated but has no usable path yet.
+  scutil -r 223.5.5.5 2>/dev/null | grep -q Reachable || return 1
+  # The default interface must own an IPv4 address; at login it often does not.
+  iface=\$(route -n get default 2>/dev/null | awk '/interface:/{print \$2}')
+  [ -n "\$iface" ] && /usr/sbin/ipconfig getifaddr "\$iface" >/dev/null 2>&1
+}
+
+if ! network_ready; then
+  echo "[\$(date)] waiting for the network before starting the tunnel" >> "\$LOG"
+  waited=0
+  while ! network_ready; do
+    sleep 3
+    waited=\$((waited+3))
+    if [ \$((waited % 60)) -eq 0 ]; then
+      echo "[\$(date)] still waiting for the network (\${waited}s)" >> "\$LOG"
+    fi
+  done
+  echo "[\$(date)] network is ready" >> "\$LOG"
+  sleep 5
+fi
+
+# Creating the configuration before the extension is enabled would trigger the
+# permission prompt for nothing; wait for it instead of asking the user.
+extension_enabled() {
+  systemextensionsctl list 2>/dev/null | grep 'com.interceptsuite.ProxyBridge.extension' | grep -q 'activated enabled'
+}
 i=0
-while [ \$i -lt 30 ]; do
-  route -n get default >/dev/null 2>&1 && break
-  i=\$((i+1)); sleep 2
+while [ \$i -lt 100 ]; do
+  extension_enabled && break
+  i=\$((i+1)); sleep 3
 done
+if ! extension_enabled; then
+  echo "[\$(date)] the ProxyBridge network extension is not enabled yet; not starting, so macOS does not ask for permission." >> "\$LOG"
+  exit 1
+fi
 
 if grep -q 'waiting for your approval' "\$LOG" 2>/dev/null && [ ! -f "\$HINT" ]; then
   touch "\$HINT"
@@ -463,10 +503,16 @@ fi
 
 exec "\$BIN" --profile - --verbose $VERBOSE < "\$PROFILE"
 EOF
-chmod +x "$RUNNER"
+if [ -f "$RUNNER" ] && cmp -s "$RUNNER.new" "$RUNNER"; then
+  rm -f "$RUNNER.new"
+else
+  chmod +x "$RUNNER.new"
+  mv -f "$RUNNER.new" "$RUNNER"
+fi
+rm -f "$CONFIG_DIR/run.sh"   # pre-1.3.1 name
 rm -f "$CONFIG_DIR/stop" "$CONFIG_DIR/settings-opened"
 
-cat > "$PLIST" <<EOF
+cat > "$PLIST.new" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -493,6 +539,12 @@ cat > "$PLIST" <<EOF
 </dict>
 </plist>
 EOF
+
+if [ -f "$PLIST" ] && cmp -s "$PLIST.new" "$PLIST"; then
+  rm -f "$PLIST.new"
+else
+  mv -f "$PLIST.new" "$PLIST"
+fi
 
 # The GUI app and the CLI share the same system extension: only one can run.
 # Stop our own agent first so its ProxyBridge (now a child of launchd) is gone
